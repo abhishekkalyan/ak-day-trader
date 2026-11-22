@@ -1,22 +1,92 @@
-# Nagare
+# ak-day-trader
 
-Agent skills for real engineering: align on what to build, break it into tickets, build it test-first, review it, and learn from each session.
+An AI-agent, paper-money day-trading assistant. A team of agents scans for intraday candidates, analyses them, proposes trades, checks risk and places simulated orders. Every handoff between agents is saved to a persistent store, so each decision can be traced and replayed.
 
-Nagare is a set of plain markdown skills (`SKILL.md` files) that work with GitHub Copilot, Claude Code and other agents that support the skills format. There is no runtime, daemon or hosted service.
+> **Status:** requirements and design. There is no trading code yet.
+> **Paper money only.** No real money, no live broker keys. This is a personal research tool and not investment advice.
 
-## Quick start
+## What it will do
 
-1. Copy `skills/engineering` and `skills/productivity` into your agent's skills directory (for GitHub Copilot, `.github/skills/` in your repo; check your agent's docs for the exact path).
-2. Run `/setup-nagare` once per repo to record your issue tracker, triage labels and domain doc layout.
-3. Start with `/ask-nagare` if you are not sure which skill fits.
+One paper-trading day, end to end:
 
-## The main flow
+1. **Scan** the chosen market and rank intraday candidates.
+2. **Analyse** each candidate for catalysts (news, filings, events) and technicals (levels, trend, entry and exit zones).
+3. **Propose** a trade with size, entry, stop, target and a written thesis.
+4. **Check risk** against hard limits, then ask a human to approve (at first, every order).
+5. **Execute** on a simulated paper account and record fills.
+6. **Monitor** open positions, then **review** the day and write lessons for tomorrow.
 
-`/grill-with-docs` (sharpen the idea) -> `/to-spec` -> `/to-tickets` -> `/implement` or `/implement-spec` (built test-first with `/tdd`, closed out by `/code-review`) -> `/pr` -> `/retro`.
+## How it is designed
 
-Engineers stay in control: most entry points are user-invoked, specs and decisions are written to the repo or tracker, and every change goes through your normal review.
+Agents never call each other. Each one reads a task from the store, works in a fresh context and writes a typed result. An orchestrator agent routes the next task.
 
-## Reference
+```mermaid
+flowchart TB
+    O["Orchestrator<br/>routes work, never trades"]
+    S[("Persistent store<br/>tasks, records, journal, lessons")]
+    A["Scanner, Catalyst analyst,<br/>Technical analyst, Strategist"]
+    RO[Risk officer]
+    subgraph GATE["Code-enforced gate: no approved risk record, no order"]
+        AP["Approval<br/>human, at first"]
+        EX["Executor<br/>only agent with broker access"]
+    end
+    PB["Paper broker<br/>simulated fills"]
+    MR["Monitor and Reviewer"]
+    O <--> S
+    A <--> S
+    RO <--> S
+    AP <--> S
+    EX <--> S
+    MR <--> S
+    EX --> PB
+```
+
+Guiding principles:
+
+1. **Agents reason, code enforces.** Limits, approvals and the kill switch live in code at the tool boundary, never only in a prompt.
+2. **Handoffs go through the store.** Typed records, passed by pointer.
+3. **Paper first, honestly.** Slippage and fees are modelled, and success criteria are fixed before the first run.
+4. **Explainable by default.** Every order traces back to the signal, analysis, proposal and risk decision behind it.
+5. **Build in thin slices.** Each slice works end to end, is tested first and is reviewed.
+
+## Documents
+
+- [Requirements and high-level design](docs/requirements.md): scope, requirements F1 to F11, agent roles, the persistence contract, safety controls, evaluation criteria, open questions.
+- [Nagare reference](docs/nagare.md): the original Nagare README this repository started from.
+
+## Building it with Nagare
+
+This repository started as a copy of [Nagare](docs/nagare.md), a set of plain markdown agent skills, and the build follows its main flow:
+
+`/grill-with-docs` -> `/to-spec` -> `/to-tickets` -> `/implement` or `/implement-spec` (test-first with `/tdd`, closed out by `/code-review`) -> `/pr` -> `/retro`
+
+To get started:
+
+1. Copy or link the skills into your agent's skills directory (`scripts/link-skills.sh` links them for Claude Code and similar harnesses).
+2. Run `/setup-nagare` once to record the issue tracker, triage labels and domain doc layout.
+3. Run `/grill-with-docs` on `docs/requirements.md` to settle the domain terms.
+4. Run `/to-spec` and `/to-tickets`, then build slice by slice.
+
+Suggested slice order (to be confirmed in the spec): store and task lifecycle, paper broker with the gate, risk engine and kill switch, one thin scanner-to-proposal path, approval and executor, monitor and reviewer, then the remaining analysts and the orchestrator loop.
+
+## Repository layout
+
+```
+docs/                  requirements and design, plus Nagare docs pages
+skills/                Nagare skills (engineering, productivity)
+.claude-plugin/        plugin manifest for the skills
+scripts/               helper scripts for linking and listing skills
+CLAUDE.md, AGENTS.md   instructions for coding agents working in this repo
+GLOSSARY.md            domain glossary (still Nagare's, to be replaced for trading terms)
+```
+
+Application code will be added under its own folder as the slices are built.
+
+## Licence and disclaimer
+
+The skills and tooling are MIT licensed, with the original copyright notice kept in [LICENSE](LICENSE). Nothing in this repository is investment, legal or tax advice. Day trading is risky and most day traders lose money. Before any live trading, check the rules for your market and broker, and any rules from your employer that cover personal trading.
+
+## Nagare skills reference
 
 These split on one axis: who can invoke them. **User-invoked** skills are reachable only when you type them (e.g. `/grill-me`); their job is to orchestrate. **Model-invoked** skills can be invoked by you _or_ reached for automatically by the agent when the task fits; they hold the reusable discipline. A user-invoked skill may invoke model-invoked skills, but never another user-invoked one.
 
