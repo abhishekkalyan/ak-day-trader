@@ -64,34 +64,7 @@ The system must support one full paper-trading day, end to end. Each requirement
 
 Agents never call each other. Each reads a task from the store, works in a fresh context and writes a result, and the orchestrator routes the next task.
 
-```mermaid
-flowchart TB
-    O["Orchestrator<br/>routes work, never trades"]
-    S[("Persistent store<br/>tasks, records, journal, lessons")]
-    SC[Scanner]
-    CA[Catalyst analyst]
-    TA[Technical analyst]
-    ST[Strategist]
-    RO[Risk officer]
-    MO[Monitor]
-    RV[Reviewer]
-    subgraph GATE["Code-enforced gate: no approved risk record, no order"]
-        AP["Approval<br/>human, at first"]
-        EX["Executor<br/>only agent with broker access"]
-    end
-    PB["Paper broker<br/>simulated fills"]
-    O <--> S
-    SC <--> S
-    CA <--> S
-    TA <--> S
-    ST <--> S
-    RO <--> S
-    AP <--> S
-    EX <--> S
-    MO <--> S
-    RV <--> S
-    EX --> PB
-```
+![Agent roles and handoffs: all agents read and write the persistent store, and only the executor, behind a code-enforced gate, reaches the paper broker](images/architecture.svg)
 
 The executor is the only agent with broker access, and the gate in code blocks any order that lacks an approved risk record.
 

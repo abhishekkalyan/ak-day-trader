@@ -20,26 +20,7 @@ One paper-trading day, end to end:
 
 Agents never call each other. Each one reads a task from the store, works in a fresh context and writes a typed result. An orchestrator agent routes the next task.
 
-```mermaid
-flowchart TB
-    O["Orchestrator<br/>routes work, never trades"]
-    S[("Persistent store<br/>tasks, records, journal, lessons")]
-    A["Scanner, Catalyst analyst,<br/>Technical analyst, Strategist"]
-    RO[Risk officer]
-    subgraph GATE["Code-enforced gate: no approved risk record, no order"]
-        AP["Approval<br/>human, at first"]
-        EX["Executor<br/>only agent with broker access"]
-    end
-    PB["Paper broker<br/>simulated fills"]
-    MR["Monitor and Reviewer"]
-    O <--> S
-    A <--> S
-    RO <--> S
-    AP <--> S
-    EX <--> S
-    MR <--> S
-    EX --> PB
-```
+![ak-day-trader architecture: agents hand off through a persistent store, and only the executor, behind a code-enforced gate, reaches the paper broker](docs/images/architecture.svg)
 
 Guiding principles:
 
@@ -84,7 +65,7 @@ Application code will be added under its own folder as the slices are built.
 
 ## Licence and disclaimer
 
-The skills and tooling are MIT licensed, with the original copyright notice kept in [LICENSE](LICENSE). Nothing in this repository is investment, legal or tax advice. Day trading is risky and most day traders lose money. Before any live trading, check the rules for your market and broker, and any rules from your employer that cover personal trading.
+The skills and tooling are MIT licensed. See [LICENSE](LICENSE). Nothing in this repository is investment, legal or tax advice. Day trading is risky and most day traders lose money. Before any live trading, check the rules for your market and broker, and any rules from your employer that cover personal trading.
 
 ## Nagare skills reference
 
