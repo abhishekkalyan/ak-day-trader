@@ -1,6 +1,6 @@
 # ak-day-trader: requirements and high-level design
 
-Date: 2026-11-22 | Author: Abhishek | Status: draft for review
+Date: 2026-11-22 | Updated: 2026-11-29 | Author: Abhishek | Status: draft for review
 
 ## Purpose and scope
 
@@ -9,7 +9,7 @@ ak-day-trader is a personal, paper-money day-trading assistant: a team of AI age
 In scope for version 1:
 
 - Paper trading only. No real money and no live broker keys.
-- One user, one machine, one market to start (to be chosen, see open questions).
+- One user, one machine, and one market to start: large, liquid US and UK shares.
 - A research and learning tool that produces a full audit trail of why each simulated trade happened.
 
 Out of scope: live trading, advice for other people, and high-frequency or tick-level strategies.
@@ -59,6 +59,42 @@ The system must support one full paper-trading day, end to end. Each requirement
 | F9 | Provide a kill switch that halts new orders and flags open positions. |
 | F10 | Produce a daily report: trades, reasons, P&L, slippage, rule breaches and lessons. |
 | F11 | Resume safely after a crash without duplicating tasks or orders. |
+
+## Strategy specification (version 1)
+
+Decided on 2026-11-29. The first strategy is a long-only intraday pullback strategy. Numeric values below are proposed starting points and must be fixed in configuration before the first run, then left unchanged for the whole run.
+
+Scope:
+
+| Item | Decision |
+| --- | --- |
+| Market | Large, liquid US and UK shares |
+| Direction | Long only (buy low, sell the same day) |
+| Holding time | 1 to 4 hours, flat before the close |
+| Entry style | Pullback in an uptrend |
+| Risk per trade | 1% of the account |
+| Paper account | 10,000 GBP |
+| Trading window | US shares: entries 14:45 to 17:30 UK time, flat by 20:45. UK shares: entries 08:15 to 12:00, flat by 16:15. |
+
+Rules, each of which must be testable:
+
+| ID | Rule |
+| --- | --- |
+| S1 | Trend filter: the daily close is above the 50-day average with higher highs and higher lows, and the 1-hour chart is also rising. Otherwise the share is not a candidate. |
+| S2 | Levels: compute the previous session's volume profile (point of control, value area low, value area high), plus the previous day's high and low and recent swing lows. |
+| S3 | Pullback: on the 15-minute chart, price dips into one of the S2 support levels, ideally on lower volume than the rise before it. |
+| S4 | Entry trigger: a bullish candle (hammer or bullish engulfing) forms at that level. Buy above the high of the signal candle. |
+| S5 | Skip the trade if price closes below the value area low and cannot reclaim it, if reward is under 2 times risk, or if the company reports earnings that day. |
+| S6 | Stop: below the lower of the dip low and the value area low, plus a small buffer. A stop is mandatory. |
+| S7 | Size: shares = floor(account x 1% / (entry - stop)), then capped by the exposure limit. |
+| S8 | Exit: target the nearest resistance (value area high, previous day's high or a high-volume level), at least 2 times risk away. Sell half at the target and move the stop to the entry price for the rest. Exit after 2 hours without progress and always before the window closes. |
+| S9 | Daily limits: at most 3 trades a day, and stop for the day after 2 losing trades. |
+
+Volume profile notes:
+
+- Volume profile needs real traded volume, which shares have. Forex and CFD tick volume is not suitable.
+- The profile must say which period it covers, because the point of control changes with the period chosen.
+- The technical analyst computes the profile from intraday bars, so the data source must supply volume.
 
 ## Agent roles and handoffs
 
@@ -135,7 +171,19 @@ The data and broker choices depend on the market, which is still open. Whatever 
 - A fallback order for data vendors, with failures recorded in the store.
 - Free or low-cost sources for the first version. Free data can lag, so results must be checked against the broker before they are trusted.
 
-Candidate approach: a broker paper account reached through an MCP server, as the day-trader-skill project does with Alpaca, subject to the market decision.
+Decision (2026-11-29): the paper broker is the Trading 212 practice account, reached through the demo environment of the Trading 212 Public API. From Trading 212's API documentation, read on 2026-11-29:
+
+- Endpoint groups are Accounts, Instruments, Orders, Positions and Historical events. The documentation does not list a market data or candle endpoint.
+- The API is in beta and works only with Invest and Stocks ISA accounts.
+- Rate limits apply per account, not per key, and there is a limit of 50 pending orders per ticker.
+- Orders are placed in the primary account currency.
+
+Consequences:
+
+- Trading 212 supplies orders, positions and the paper account, but not price bars. A separate market data source with intraday bars and volume is needed, still to be chosen. Candidates to evaluate are Alpaca market data, Polygon and Twelve Data, checking UK availability, cost and terms of use.
+- Prices from the data source must be reconciled against Trading 212 before an order is proposed, since the two feeds can differ.
+- The long-only strategy fits an Invest account, which does not need short selling.
+- Whether the practice account fills orders realistically must be checked, and slippage is still modelled.
 
 ## Paper-trading evaluation and success criteria
 
@@ -201,10 +249,11 @@ Suggested slice order, to be confirmed in the spec:
 
 ## Open questions and decisions needed
 
-- [ ] Which market first: US stocks, crypto or FX? Crypto trades around the clock, which makes paper testing easier. US stocks match the Alpaca-style flow.
-- [ ] Which paper broker and which data feed for the first version?
+- [x] Which market first: large, liquid US and UK shares (decided 2026-11-29).
+- [x] Which paper broker: the Trading 212 practice account (decided 2026-11-29).
+- [ ] Which market data feed supplies intraday bars with volume, since Trading 212 does not?
 - [ ] Orchestration approach: Claude Agent SDK subagents with a SQLite store, Nagare-style skills with a script layer, or LangGraph with a checkpointer?
-- [ ] Numeric risk limits and pass or fail thresholds for the paper run.
+- [ ] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run.
 - [ ] How does the human approve an order: terminal, chat or phone?
 - [ ] Run cadence and how market hours and pre-market preparation are handled.
 - [ ] Whether TradingAgents is added later as an optional pre-market analyst.
