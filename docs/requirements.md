@@ -62,7 +62,7 @@ The system must support one full paper-trading day, end to end. Each requirement
 
 ## Strategy specification (version 1)
 
-Decided on 2026-11-29. The first strategy is a long-only intraday pullback strategy. Numeric values below are proposed starting points and must be fixed in configuration before the first run, then left unchanged for the whole run.
+Decided on 2026-11-29. The first strategy is a long-only intraday pullback strategy. The numeric values below were accepted on 2026-12-20 as the version 1 starting values. They must be fixed in configuration before the first run, then left unchanged for the whole run.
 
 Scope:
 
@@ -217,6 +217,27 @@ Proposed run rules, to be confirmed:
 - Keep a human approval step for every order for the whole first run.
 - Treat a good result as a reason to test further, never as evidence the strategy works.
 
+Pass or fail thresholds (fixed 2026-12-20, not to be changed mid-run). The run passes only if all of these hold:
+
+| Measure | Threshold |
+| --- | --- |
+| Length | 6 weeks of US market days |
+| Number of trades | At least 30 |
+| Net P&L after modelled fees and slippage | Above 0 |
+| Maximum drawdown | Under 5% of the paper account |
+| Rule breaches and gate bypasses | Zero |
+
+Even a pass is a reason to test further, not evidence that the strategy works.
+
+## Run cadence and approval
+
+Decided on 2026-12-20.
+
+- **Pre-market prep:** one job before the US open runs the scan, the levels and the previous-session volume profile for the day's candidates.
+- **Intraday loop:** every 5 minutes inside the trading window, the task loop looks for entry triggers and monitors open positions and stops.
+- **Time zone:** the windows in the strategy table are given in UK time. Implement them in New York time (entries 09:45 to 12:30, flat by 15:45), because the US and UK clock changes differ by a few weeks in March and in October or November, and the UK-time figures shift in those weeks.
+- **Approval:** the human approves or rejects each order at a terminal prompt. The prompt sits behind a small interface so chat or phone can replace it later.
+
 ## Non-functional requirements
 
 | Area | Requirement |
@@ -260,10 +281,11 @@ Suggested slice order, to be confirmed in the spec:
 - [x] Which market data feed supplies intraday bars with volume for US shares: Alpaca market data (decided 2026-11-29).
 - [ ] Deferred: which market data feed supplies intraday bars with volume for UK shares (eToro to test first, then IBKR or FMP, see [market-data-source.md](research/market-data-source.md)). Not needed for version 1.
 - [x] Confirm the free Alpaca plan returns SIP bars older than 15 minutes, so the volume profile uses full-market volume. Confirmed 2026-12-20 with `scripts/probe-alpaca-bars.py`: for AAPL on 2026-12-18 the SIP 1, 5 and 15 minute bars summed to 99.8% of the SIP daily volume, while IEX carried only about 3% of regular-hours volume, so use the SIP feed. Still untested: how fresh the newest SIP bar is during market hours (the market was closed when probed).
-- [x] Orchestration approach: Claude Agent SDK with a SQLite store and a deterministic task loop in code (decided 2026-12-20, see [ADR 0001](adr/0001-orchestration-agent-sdk-sqlite.md)). Still open: implementation language.
-- [ ] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run.
-- [ ] How does the human approve an order: terminal, chat or phone?
-- [ ] Run cadence and how market hours and pre-market preparation are handled.
+- [x] Orchestration approach: Claude Agent SDK with a SQLite store and a deterministic task loop in code (decided 2026-12-20, see [ADR 0001](adr/0001-orchestration-agent-sdk-sqlite.md)). Implementation language: Python (decided 2026-12-20).
+- [x] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run (decided 2026-12-20, see the evaluation section).
+- [x] How does the human approve an order: a terminal prompt for version 1 (decided 2026-12-20).
+- [x] Run cadence and how market hours and pre-market preparation are handled: one pre-market prep job, then a 5-minute loop inside the window, implemented in New York time (decided 2026-12-20).
+- [ ] Currency handling: the paper account is in GBP but US shares trade in USD. Check how the Trading 212 practice account converts, and how position sizing (S7) and P&L treat the exchange rate.
 - [ ] Whether TradingAgents is added later as an optional pre-market analyst.
 
 ## Reference projects reviewed
