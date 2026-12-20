@@ -36,6 +36,6 @@ From the Alpaca docs pages on paper trading, orders and user protection, read on
 
 ## Open follow-ups
 
-- The paper docs say a paper-only account is entitled to IEX market data, yet the probe read SIP bars. Confirm which account and keys the probe used, and that the keys the system will run on can read SIP history. If a paper-only account is IEX-only, the volume profile (S2) cannot rely on it.
+- Resolved 2026-12-20: the paper docs say a paper-only account is entitled to IEX market data, but the probe that read full-market SIP history used paper keys, so paper keys can read SIP bars older than 15 minutes. Real-time SIP access for paper keys is untested and not needed for the previous-session volume profile.
 - The pages read did not state trading API rate limits, how positions and fills are read back, or which feed drives paper fills. Check these in the API reference before the executor slice.
 - Whether fractional shares work inside bracket orders is not stated. Version 1 can use whole shares, as S7 already takes the floor.
