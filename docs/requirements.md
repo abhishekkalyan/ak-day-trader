@@ -259,7 +259,7 @@ Suggested slice order, to be confirmed in the spec:
 - [x] Which paper broker: the Trading 212 practice account (decided 2026-11-29).
 - [x] Which market data feed supplies intraday bars with volume for US shares: Alpaca market data (decided 2026-11-29).
 - [ ] Which market data feed supplies intraday bars with volume for UK shares: eToro to test first, then IBKR or FMP (see [market-data-source.md](research/market-data-source.md)).
-- [ ] Confirm the free Alpaca plan returns SIP bars older than 15 minutes, so the volume profile uses full-market volume.
+- [x] Confirm the free Alpaca plan returns SIP bars older than 15 minutes, so the volume profile uses full-market volume. Confirmed 2026-12-20 with `scripts/probe-alpaca-bars.py`: for AAPL on 2026-12-18 the SIP 1, 5 and 15 minute bars summed to 99.8% of the SIP daily volume, while IEX carried only about 3% of regular-hours volume, so use the SIP feed. Still untested: how fresh the newest SIP bar is during market hours (the market was closed when probed).
 - [ ] Orchestration approach: Claude Agent SDK subagents with a SQLite store, markdown skills with a script layer, or LangGraph with a checkpointer?
 - [ ] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run.
 - [ ] How does the human approve an order: terminal, chat or phone?
