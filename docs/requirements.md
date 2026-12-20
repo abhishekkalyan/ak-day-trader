@@ -9,7 +9,7 @@ ak-day-trader is a personal, paper-money day-trading assistant: a team of AI age
 In scope for version 1:
 
 - Paper trading only. No real money and no live broker keys.
-- One user, one machine, and one market to start: large, liquid US and UK shares.
+- One user, one machine, and one market to start: large, liquid US shares. UK shares are deferred.
 - A research and learning tool that produces a full audit trail of why each simulated trade happened.
 
 Out of scope: live trading, advice for other people, and high-frequency or tick-level strategies.
@@ -68,13 +68,13 @@ Scope:
 
 | Item | Decision |
 | --- | --- |
-| Market | Large, liquid US and UK shares |
+| Market | Large, liquid US shares. UK shares are deferred until a usable UK data source is found. |
 | Direction | Long only (buy low, sell the same day) |
 | Holding time | 1 to 4 hours, flat before the close |
 | Entry style | Pullback in an uptrend |
 | Risk per trade | 1% of the account |
 | Paper account | 10,000 GBP |
-| Trading window | US shares: entries 14:45 to 17:30 UK time, flat by 20:45. UK shares: entries 08:15 to 12:00, flat by 16:15. |
+| Trading window | Entries 14:45 to 17:30 UK time, flat by 20:45. (The deferred UK window was entries 08:15 to 12:00, flat by 16:15.) |
 
 Rules, each of which must be testable:
 
@@ -255,10 +255,10 @@ Suggested slice order, to be confirmed in the spec:
 
 ## Open questions and decisions needed
 
-- [x] Which market first: large, liquid US and UK shares (decided 2026-11-29).
+- [x] Which market first: large, liquid US shares only (decided 2026-12-20, narrowed from US and UK on 2026-11-29 because UK data feeds are hard to use).
 - [x] Which paper broker: the Trading 212 practice account (decided 2026-11-29).
 - [x] Which market data feed supplies intraday bars with volume for US shares: Alpaca market data (decided 2026-11-29).
-- [ ] Which market data feed supplies intraday bars with volume for UK shares: eToro to test first, then IBKR or FMP (see [market-data-source.md](research/market-data-source.md)).
+- [ ] Deferred: which market data feed supplies intraday bars with volume for UK shares (eToro to test first, then IBKR or FMP, see [market-data-source.md](research/market-data-source.md)). Not needed for version 1.
 - [x] Confirm the free Alpaca plan returns SIP bars older than 15 minutes, so the volume profile uses full-market volume. Confirmed 2026-12-20 with `scripts/probe-alpaca-bars.py`: for AAPL on 2026-12-18 the SIP 1, 5 and 15 minute bars summed to 99.8% of the SIP daily volume, while IEX carried only about 3% of regular-hours volume, so use the SIP feed. Still untested: how fresh the newest SIP bar is during market hours (the market was closed when probed).
 - [x] Orchestration approach: Claude Agent SDK with a SQLite store and a deterministic task loop in code (decided 2026-12-20, see [ADR 0001](adr/0001-orchestration-agent-sdk-sqlite.md)). Still open: implementation language.
 - [ ] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run.
