@@ -8,6 +8,8 @@ from daytrader.broker import (BrokerError, OrderRefused, PAPER_BASE_URL,
 from daytrader.config import default_config
 from daytrader.gate import Gate, GateRefused, build_order
 from daytrader.killswitch import KillSwitch
+import copy
+from decimal import Decimal
 from daytrader.risk import AccountState, RiskDecision, evaluate, proposal_hash
 
 CFG = default_config()
@@ -79,7 +81,7 @@ class HappyPath(GateCase):
         self.assertEqual(len(self.fake.posts()), 1)
         order = self.fake.posts()[0][2]
         self.assertEqual(order["order_class"], "bracket")
-        self.assertEqual(order["stop_loss"], {"stop_price": "99.0"})
+        self.assertEqual(order["stop_loss"], {"stop_price": "99"})
         self.assertEqual(order["side"], "buy")
         self.assertEqual(out["id"], "o1")
 
@@ -206,6 +208,71 @@ class Refusals(GateCase):
         for bad in (proposal(stop=None), proposal(stop=100.0), proposal(stop=0)):
             d = RiskDecision(True, [], proposal_hash(bad), CFG.config_hash())
             self.refused(bad, d)
+
+
+class Hardening(GateCase):
+    def test_kill_switch_engaged_between_check_and_post(self):
+        p = proposal()
+        d = self.approved(p)
+        real = self.client.get_order_by_client_id
+
+        def lookup(cid):
+            out = real(cid)
+            self.ks.engage("late")  # after the check, before the POST
+            return out
+        self.client.get_order_by_client_id = lookup
+        with self.assertRaises(GateRefused):
+            self.gate.submit(p, d)
+        self.assertEqual(self.fake.posts(), [])
+
+    def test_proposal_snapshot_used_for_check_and_order(self):
+        class Flip(dict):
+            def __init__(self, *a):
+                super().__init__(*a)
+                self.reads = 0
+
+            def __getitem__(self, k):
+                self.reads += 1
+                if self.reads > 12:
+                    return 999999
+                return super().__getitem__(k)
+
+            def get(self, k, default=None):
+                self.reads += 1
+                return super().get(k, default)
+
+            def __deepcopy__(self, memo):
+                return dict(self)
+        base = proposal()
+        d = self.approved(base)
+        self.gate.submit(Flip(base), d)
+        order = self.fake.posts()[0][2]
+        self.assertEqual(order["qty"], "10")
+        self.assertEqual(order["limit_price"], "100")
+
+    def test_numeric_types_one_order_id_and_body(self):
+        a = proposal()
+        b = proposal(entry=Decimal("100.0"), stop=99, target=102.0, size=10.0)
+        self.assertEqual(build_order(a), build_order(b))
+
+    def test_bad_symbols_refused(self):
+        for sym in ("aapl", "", "TOOLONGSYM", "AA PL", "A/B", "AAPL\n", 5, None):
+            p = proposal(symbol=sym)
+            d = RiskDecision(True, [], proposal_hash(p), CFG.config_hash())
+            with self.assertRaises(GateRefused, msg=repr(sym)):
+                self.gate.submit(p, d)
+        self.assertEqual(self.fake.posts(), [])
+
+    def test_class_share_symbol_allowed(self):
+        p = proposal(symbol="BRK.B", entry=10.0, stop=9.5, target=11.0, size=10)
+        self.gate.submit(p, self.approved(p))
+
+    def test_client_id_is_escaped_in_lookup(self):
+        self.client.get_order_by_client_id("a b&status=x/../")
+        url = self.fake.calls[-1][1]
+        self.assertNotIn(" ", url)
+        self.assertNotIn("&status", url)
+        self.assertNotIn("/../", url)
 
 
 class NoAlternativePath(GateCase):

@@ -10,15 +10,25 @@ Every order is checked in code, in this order, and the first failure refuses:
    provider, so a forged or stale "approved" decision cannot pass alone;
 6. the proposal carries a stop below entry (the mandatory stop).
 
+Replays: a replayed identical submit after a fill can be refused by the
+re-check (trades and exposure have moved on), so a caller that needs the
+outcome of an earlier submit must read the order back by client_order_id and
+must not resubmit.
+
+The proposal is deep-copied once at the top of submit, and only the copy is
+checked and sent. The kill switch is read again just before the POST.
+
 The order sent is a bracket order, so the stop is attached to the entry. The
 client_order_id is derived from the proposal hash, so placing the same
 proposal twice creates one order.
 """
+import copy
+import re
 import secrets
 from dataclasses import replace
 
 from daytrader.broker import BrokerError
-from daytrader.risk import RiskDecision, evaluate, proposal_hash
+from daytrader.risk import RiskDecision, canonical_number, evaluate, proposal_hash
 
 
 class GateRefused(Exception):
@@ -31,15 +41,18 @@ def client_order_id(proposal):
     return "dt-" + proposal_hash(proposal)[:40]
 
 
+_SYMBOL = re.compile(r"[A-Z.]{1,6}")
+
+
 def _fmt(x):
-    return format(x, "f") if hasattr(x, "as_tuple") else str(x)
+    return str(canonical_number(x))
 
 
 def build_order(proposal):
     """Bracket order: limit entry with the stop and target legs attached."""
     return {
         "symbol": proposal["symbol"],
-        "qty": str(int(proposal["size"])),
+        "qty": _fmt(proposal["size"]),
         "side": "buy",
         "type": "limit",
         "limit_price": _fmt(proposal["entry"]),
@@ -75,6 +88,9 @@ class Gate:
         if not isinstance(proposal, dict):
             reasons.append("proposal must be a mapping")
             return reasons
+        symbol = proposal.get("symbol")
+        if not isinstance(symbol, str) or not _SYMBOL.fullmatch(symbol):
+            reasons.append("symbol must match [A-Z.]{1,6}")
         if decision.approved is not True:
             reasons.append("risk decision is not approved")
         if decision.proposal_hash != proposal_hash(proposal):
@@ -93,6 +109,7 @@ class Gate:
         return reasons
 
     def submit(self, proposal, decision):
+        proposal = copy.deepcopy(proposal)
         reasons = self.check(proposal, decision)
         if reasons:
             raise GateRefused(reasons)
@@ -101,6 +118,8 @@ class Gate:
         existing = self._client.get_order_by_client_id(cid)
         if existing is not None:
             return existing
+        if self._killswitch.is_engaged():
+            raise GateRefused(["kill switch engaged"])
         placed = self._client.place_order(order, self._key)
         if placed is not None:
             return placed

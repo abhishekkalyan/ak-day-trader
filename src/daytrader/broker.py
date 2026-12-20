@@ -13,6 +13,7 @@ every order, and a client can be bound once.
 import hmac
 import json
 import os
+import urllib.parse
 import urllib.error
 import urllib.request
 
@@ -105,7 +106,7 @@ class PaperClient:
 
     def get_order_by_client_id(self, client_order_id):
         status, data = self._request(
-            "GET", "/v2/orders:by_client_order_id?client_order_id=%s" % client_order_id)
+            "GET", "/v2/orders:by_client_order_id?client_order_id=%s" % urllib.parse.quote(str(client_order_id), safe=""))
         if status == 404:
             return None
         if status != 200:
