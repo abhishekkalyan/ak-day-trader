@@ -45,7 +45,7 @@ CLAUDE.md, AGENTS.md   instructions for coding agents working in this repo
 GLOSSARY.md            domain glossary
 ```
 
-Application code will be added under its own folder as the slices are built.
+Application code lives under `src/daytrader/`, with tests in `tests/`. Run the tests with `PYTHONPATH=src python3 -m unittest discover -s tests -t .` (standard library only).
 
 ## Licence and disclaimer
 
