@@ -23,7 +23,7 @@ Goals:
 - Run a full daily cycle in paper mode: scan, analyse, propose, risk check, approve, execute, monitor, review.
 - Make every decision traceable from signal to outcome.
 - Let agents orchestrate the flow, with clear handoff points saved in a persistent store.
-- Build the system with Nagare so the build itself is spec-driven and test-first.
+- Build the system spec-first and test-first, in thin slices.
 - Produce honest performance numbers, including slippage and fees.
 
 Non-goals:
@@ -180,10 +180,23 @@ Decision (2026-11-29): the paper broker is the Trading 212 practice account, rea
 
 Consequences:
 
-- Trading 212 supplies orders, positions and the paper account, but not price bars. A separate market data source with intraday bars and volume is needed, still to be chosen. Candidates to evaluate are Alpaca market data, Polygon and Twelve Data, checking UK availability, cost and terms of use.
+- Trading 212 supplies orders, positions and the paper account, but not price bars. A separate market data source with intraday bars and volume is needed; see the market data decision below.
 - Prices from the data source must be reconciled against Trading 212 before an order is proposed, since the two feeds can differ.
 - The long-only strategy fits an Invest account, which does not need short selling.
 - Whether the practice account fills orders realistically must be checked, and slippage is still modelled.
+
+Decision (2026-11-29): US shares come first, with Alpaca market data supplying intraday bars. UK shares follow once a UK data source is chosen, since Alpaca covers "US Stocks & ETFs" only and lists global stocks as not included. The UK candidates and their evidence are in [market-data-source.md](research/market-data-source.md). From Alpaca's documentation, read on 2026-11-29:
+
+- Bars come from `GET https://data.alpaca.markets/v2/stocks/bars`, with minute to month timeframes (for example `5Min`, `15Min`) and fields for open, high, low, close, volume, trade count and VWAP.
+- The `feed` parameter picks the source: `sip` covers all US exchanges, `iex` covers the Investors Exchange only. IEX is the only feed usable without a subscription for real-time data.
+- Without real-time access, requests default to ending 15 minutes before now, which suggests the free plan can read full-market (SIP) bars older than 15 minutes. This must be confirmed with the account before it is relied on.
+- The free plan allows 200 historical calls a minute and history back to 2016.
+
+Consequences:
+
+- The previous session's volume profile (S2) must be built from full-market SIP volume. IEX carries only part of US volume, so an IEX-only profile would put the point of control in the wrong place.
+- Live triggers (S3, S4) can use IEX in real time or SIP 15 minutes late. Which one is used, and its delay, is recorded with each signal.
+- Trading 212 stays the paper broker for US shares, and prices are still reconciled against it before an order is proposed.
 
 ## Paper-trading evaluation and success criteria
 
@@ -217,16 +230,9 @@ Proposed run rules, to be confirmed:
 | Testability | Risk, gate and broker logic have automated tests. Agents are tested with recorded inputs. |
 | Portability | Runs on one machine. Store and broker are behind small interfaces so they can change later. |
 
-## Build approach using Nagare
+## Build approach
 
-The project lives in its own repository, ak-day-trader, with Nagare's skills copied in. The build follows Nagare's main flow: sharpen the idea, write a spec, split it into tickets, build test-first, review, open a pull request, then run a retro.
-
-1. Run `/setup-nagare` once to record the issue tracker, triage labels and domain doc layout.
-2. Run `/grill-with-docs` on this document to settle terms such as signal, proposal, risk decision and gate, and record them in `GLOSSARY.md` and decision records.
-3. Run `/to-spec`, then `/to-tickets`, to produce thin end-to-end slices with blocking links.
-4. Run `/implement` for sequential work or `/implement-spec` for parallel tickets. Both build test-first and close out with `/code-review`.
-5. Use `/prototype` for open design questions, such as whether an agent loop fits the cadence, and `/research` for broker and data-source facts.
-6. Open pull requests with `/pr` and finish each cycle with `/retro`.
+The project lives in its own repository, ak-day-trader. The build is spec-driven and test-first: sharpen the terms, write a spec, split it into thin end-to-end slices with blocking links, build each slice test-first, review it, then open a pull request. Use prototypes for open design questions, such as whether an agent loop fits the cadence, and research notes for broker and data-source facts.
 
 Suggested slice order, to be confirmed in the spec:
 
@@ -251,8 +257,10 @@ Suggested slice order, to be confirmed in the spec:
 
 - [x] Which market first: large, liquid US and UK shares (decided 2026-11-29).
 - [x] Which paper broker: the Trading 212 practice account (decided 2026-11-29).
-- [ ] Which market data feed supplies intraday bars with volume, since Trading 212 does not?
-- [ ] Orchestration approach: Claude Agent SDK subagents with a SQLite store, Nagare-style skills with a script layer, or LangGraph with a checkpointer?
+- [x] Which market data feed supplies intraday bars with volume for US shares: Alpaca market data (decided 2026-11-29).
+- [ ] Which market data feed supplies intraday bars with volume for UK shares: eToro to test first, then IBKR or FMP (see [market-data-source.md](research/market-data-source.md)).
+- [ ] Confirm the free Alpaca plan returns SIP bars older than 15 minutes, so the volume profile uses full-market volume.
+- [ ] Orchestration approach: Claude Agent SDK subagents with a SQLite store, markdown skills with a script layer, or LangGraph with a checkpointer?
 - [ ] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run.
 - [ ] How does the human approve an order: terminal, chat or phone?
 - [ ] Run cadence and how market hours and pre-market preparation are handled.
@@ -269,4 +277,4 @@ None is adopted as is. Each informs one part of the design. Facts below come fro
 | [TauricResearch/TradingAgents](https://github.com/TauricResearch/TradingAgents) | Analyst, debate, trader and risk pipeline, memory and reflection, symbol and benchmark handling. Daily decisions only, no broker interface. |
 | [virattt/ai-hedge-fund](https://github.com/virattt/ai-hedge-fund) | Paper mode with an approval step and a hash-chained session ledger. |
 | [anthropics/financial-services](https://github.com/anthropics/financial-services) | Patterns for skills and agents that stage work for human sign-off. It is not a trading engine. |
-| [mattpocock/skills](https://github.com/mattpocock/skills) | A public skill set with the same structure as Nagare: parallel fresh-context subagents and pointer-based handoffs. |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | A public skill set: parallel fresh-context subagents and pointer-based handoffs. |
