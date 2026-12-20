@@ -18,7 +18,7 @@ from daytrader.market_data import (
     previous_session_bars,
 )
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "aapl_2026-12-18_5min.json")
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "synthetic_5min.json")
 
 
 def load_fixture():
@@ -129,6 +129,11 @@ class TestPreviousSession(unittest.TestCase):
 class TestProfile(unittest.TestCase):
     """Hand-checked fixture: bin size 1.00, typical price (h+l+c)/3.
 
+    The fixture (tests/fixtures/synthetic_5min.json) is SYNTHETIC: hand-built in
+    Alpaca's response format and labelled AAPL for realism. It is not a
+    recording of real market data. Abhishek accepted it in place of the recorded
+    AAPL day that issue #14 asks for.
+
     Bins: 100 -> 1000, 101 -> 5000, 102 -> 2000, 103 -> 500. Total 8500.
     POC is the 101 bin (centre 101.5). 70% of 8500 is 5950. From 5000 the
     larger neighbour is the 102 bin (2000 vs 1000), giving 7000 >= 5950, so the
@@ -189,6 +194,50 @@ class TestProfile(unittest.TestCase):
             "AAPL")
         p = volume_profile(bars, bin_size=D("1"), session_date=date(2026, 12, 18), symbol="AAPL", feed="sip")
         self.assertEqual((p.val, p.poc, p.vah), (D("10"), D("10.5"), D("11")))
+
+
+def rows_bars(rows, symbol="X"):
+    return parse_bars({"bars": {symbol: [
+        {"t": "2026-12-18T14:30:00Z", "o": p, "h": p, "l": p, "c": p, "v": v} for p, v in rows]}}, symbol)
+
+
+def profile_of(rows):
+    return volume_profile(rows_bars(rows), bin_size=D("1"), session_date=date(2026, 12, 18),
+                          symbol="X", feed="sip")
+
+
+class TestProfileTies(unittest.TestCase):
+    def test_poc_tie_goes_to_lower_price(self):
+        p = profile_of([(D("10.5"), 100), (D("12.5"), 100)])
+        self.assertEqual(p.poc, D("10.5"))
+
+    def test_value_area_growth_tie_goes_up(self):
+        # Bins 10:100, 11:300 (POC), 12:100. Target 350, held 300, neighbours tie.
+        p = profile_of([(D("10.5"), 100), (D("11.5"), 300), (D("12.5"), 100)])
+        self.assertEqual(p.val, D("11"))
+        self.assertEqual(p.vah, D("13"))
+
+    def test_gap_bin_is_empty_and_value_area_crosses_it(self):
+        p = profile_of([(D("10.5"), 600), (D("12.5"), 400)])
+        self.assertNotIn(D("11.5"), p.volume_by_bin)
+        self.assertEqual(p.poc, D("10.5"))
+        self.assertEqual((p.val, p.vah), (D("10"), D("13")))
+        self.assertEqual(p.total_volume, 1000)
+
+
+class TestDaylightSaving(unittest.TestCase):
+    def test_summer_open_is_1330_utc(self):
+        def row(t, v):
+            return {"t": t, "o": 1, "h": 1, "l": 1, "c": 1, "v": v}
+        bars = parse_bars({"bars": {"X": [
+            row("2026-07-10T13:25:00Z", 1),   # 09:25 EDT, pre-market
+            row("2026-07-10T13:30:00Z", 2),   # 09:30 EDT, the open
+            row("2026-07-10T19:55:00Z", 3),   # 15:55 EDT
+            row("2026-07-10T20:00:00Z", 4),   # 16:00 EDT, closed
+        ]}}, "X")
+        day, session = previous_session_bars(bars, today=date(2026, 7, 13))
+        self.assertEqual(day, date(2026, 7, 10))
+        self.assertEqual([b.volume for b in session], [2, 3])
 
 
 class TestLevels(unittest.TestCase):

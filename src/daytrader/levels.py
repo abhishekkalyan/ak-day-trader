@@ -6,8 +6,10 @@ Method, stated so the profile says what it covers:
 - bins are `bin_size` wide, bin k covering [k * bin_size, (k + 1) * bin_size);
 - the point of control (POC) is the centre of the highest-volume bin (ties go
   to the lower price);
-- the value area grows from the POC bin, adding whichever adjacent bin has more
-  volume (ties go up) until it holds at least `value_area_pct` of total volume;
+- the value area grows from the POC bin one bin at a time, adding whichever
+  adjacent bin has more volume (ties go up) until it holds at least
+  `value_area_pct` of total volume. Classic Market Profile instead compares the
+  sums of the next two bins on each side, so results can differ from it;
 - value area low/high are the outer edges of the first/last bin in the area.
 """
 
@@ -86,7 +88,12 @@ def prior_day_high_low(session_bars):
 
 
 def swing_lows(bars, left=2, right=2):
-    """Lows strictly below the `left` bars before and `right` bars after, in time order."""
+    """Lows strictly below the `left` bars before and `right` bars after, in time order.
+
+    The caller must slice the bars to the window of interest first: this looks at
+    whatever it is given and skips the first `left` and last `right` bars, which
+    lack a full neighbourhood.
+    """
     out = []
     for i in range(left, len(bars) - right):
         low = bars[i].low
