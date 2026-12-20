@@ -279,7 +279,7 @@ Suggested slice order, to be confirmed in the spec:
 - [x] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run (decided 2026-12-20, see the evaluation section).
 - [x] How does the human approve an order: a terminal prompt for version 1 (decided 2026-12-20).
 - [x] Run cadence and how market hours and pre-market preparation are handled: one pre-market prep job, then a 5-minute loop inside the window, implemented in New York time (decided 2026-12-20).
-- [ ] Confirm the keys the system will run on can read SIP history, since the Alpaca docs say a paper-only account is entitled to IEX data only.
+- [x] Confirm the keys the system will run on can read SIP history, since the Alpaca docs say a paper-only account is entitled to IEX data only. Confirmed 2026-12-20: the probe that read SIP history (99.8% of daily volume) used Alpaca paper keys. Real-time SIP access for paper keys is untested and not needed for the previous-session volume profile.
 - [ ] Check Alpaca's API reference for trading rate limits, reading positions and fills back, and how to express S8 (half exit, then stop to entry) with bracket orders.
 - [ ] Whether TradingAgents is added later as an optional pre-market analyst.
 
