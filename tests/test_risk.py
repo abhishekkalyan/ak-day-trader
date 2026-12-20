@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from daytrader.config import Config, default_config
 from daytrader.killswitch import KillSwitch
+from decimal import Decimal
 from daytrader.risk import AccountState, evaluate, proposal_hash
 
 CFG = default_config()
@@ -172,6 +173,23 @@ class KillSwitchTests(unittest.TestCase):
     def test_clear_when_not_engaged_is_safe(self):
         with tempfile.TemporaryDirectory() as d:
             KillSwitch(os.path.join(d, "kill")).clear()
+
+
+class HashNormalisationTests(unittest.TestCase):
+    def test_numeric_types_hash_equal(self):
+        hs = {proposal_hash(proposal(entry=e, stop=s, target=t, size=z))
+              for e, s, t, z in ((100, 99, 102, 10),
+                                 (100.0, 99.0, 102.0, 10.0),
+                                 (Decimal("100.0"), Decimal("99.00"), Decimal("102"), Decimal("10")))}
+        self.assertEqual(len(hs), 1)
+
+    def test_different_values_still_differ(self):
+        self.assertNotEqual(proposal_hash(proposal(entry=100.5)),
+                            proposal_hash(proposal(entry=100)))
+
+    def test_bool_and_strings_not_coerced(self):
+        self.assertNotEqual(proposal_hash(proposal(size=True)), proposal_hash(proposal(size=1)))
+        self.assertNotEqual(proposal_hash(proposal(symbol="AAPL")), proposal_hash(proposal(symbol="MSFT")))
 
 
 if __name__ == "__main__":

@@ -33,8 +33,36 @@ class RiskDecision:
                 "config_hash": self.config_hash}
 
 
+def canonical_number(value):
+    """Canonical decimal string for an int, float or Decimal: 100, 100.0 and
+    Decimal("100.0") all give "100". Booleans, strings and non-finite values
+    are not numbers here and are returned unchanged."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return value
+    d = _num(value)
+    if d is None:
+        return value
+    text = format(d.normalize(), "f")
+    return text if text != "-0" else "0"
+
+
+def _canonical(obj):
+    if isinstance(obj, dict):
+        return {k: _canonical(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_canonical(v) for v in obj]
+    if isinstance(obj, (int, float, Decimal)) and not isinstance(obj, bool):
+        n = canonical_number(obj)
+        if isinstance(n, str):
+            return {"__num__": n}
+    return obj
+
+
 def proposal_hash(proposal):
-    blob = json.dumps(proposal, sort_keys=True, separators=(",", ":"), default=str)
+    """Hash of the proposal with numbers canonicalised. Numbers hash as tagged
+    decimal strings, so the number 100 and the string "100" stay different.
+    This changed the hash of every proposal that held a number."""
+    blob = json.dumps(_canonical(proposal), sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
