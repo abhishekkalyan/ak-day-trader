@@ -38,4 +38,4 @@ Use **A**, with a **deterministic orchestrator written in code** rather than an 
 ## Open follow-ups
 
 - Read the Agent SDK's current docs before the first slice: per-agent tool restrictions, structured output, and how to record calls for replay.
-- Choose the implementation language (Python or TypeScript).
+- Implementation language: Python (decided 2026-12-20).
