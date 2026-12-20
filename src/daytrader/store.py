@@ -3,6 +3,17 @@
 Task states: pending, claimed, done, failed, blocked. Records are append-only
 and carry the common fields: id, schema version, content hash, timestamp and
 the id of the task that produced them.
+
+Guarantees and their limits:
+- Append-only records are enforced at the API level. Triggers reject UPDATE,
+  DELETE and any INSERT (including INSERT OR REPLACE and REPLACE INTO) whose id
+  or seq already exists. A caller with raw SQL access to the database file can
+  still run DROP TRIGGER, and that is not prevented.
+- complete_task, fail_task and block_task take an optional worker id. When
+  given, it must match the task's claimed_by, so a stale worker cannot finish a
+  task that resume() requeued and another worker claimed. Real callers must
+  pass it.
+- resume() is only safe when no live worker holds a claim (see its docstring).
 """
 import hashlib
 import json
@@ -48,6 +59,9 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE INDEX IF NOT EXISTS records_task ON records(task_id);
 CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records
+BEGIN SELECT RAISE(ABORT, 'records are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS records_no_replace BEFORE INSERT ON records
+WHEN EXISTS (SELECT 1 FROM records WHERE id = NEW.id OR seq = NEW.seq)
 BEGIN SELECT RAISE(ABORT, 'records are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records
 BEGIN SELECT RAISE(ABORT, 'records are append-only'); END;
@@ -142,8 +156,11 @@ class Store:
             )
             return self.get_task(row["id"])
 
-    def complete_task(self, task_id, record_kind, payload):
+    def complete_task(self, task_id, record_kind, payload, worker=None):
         """Write the result record and mark the task done in one transaction.
+
+        If worker is given it must equal the task's claimed_by, otherwise
+        ValueError is raised and nothing is written (stale-worker fence).
 
         Completing an already-done task returns its existing record, so a
         retry never writes a second result.
@@ -152,6 +169,9 @@ class Store:
             task = self.get_task(task_id)
             if task is None:
                 raise ValueError("unknown task %s" % task_id)
+            if worker is not None and task["claimed_by"] != worker:
+                raise ValueError("task %s is claimed by %r, not %r"
+                                 % (task_id, task["claimed_by"], worker))
             if task["state"] == TaskState.DONE:
                 existing = self.records_for_task(task_id)
                 if existing:
@@ -172,25 +192,33 @@ class Store:
             )
             return rid
 
-    def _finish(self, task_id, state, error):
+    def _finish(self, task_id, state, error, worker):
+        sql = "UPDATE tasks SET state=?, error=?, updated_at=? WHERE id=? AND state='claimed'"
+        args = [state, error, _now(), task_id]
+        if worker is not None:
+            sql += " AND claimed_by=?"
+            args.append(worker)
         with self._tx():
-            cur = self._conn.execute(
-                "UPDATE tasks SET state=?, error=?, updated_at=? WHERE id=? AND state='claimed'",
-                (state, error, _now(), task_id),
-            )
+            cur = self._conn.execute(sql, args)
             if cur.rowcount != 1:
-                raise ValueError("task %s is not claimed" % task_id)
+                raise ValueError("task %s is not claimed%s" % (
+                    task_id, "" if worker is None else " by %r" % worker))
 
-    def fail_task(self, task_id, error):
-        self._finish(task_id, TaskState.FAILED, error)
+    def fail_task(self, task_id, error, worker=None):
+        """Mark a claimed task failed. If worker is given it must match claimed_by."""
+        self._finish(task_id, TaskState.FAILED, error, worker)
 
-    def block_task(self, task_id, reason):
-        self._finish(task_id, TaskState.BLOCKED, reason)
+    def block_task(self, task_id, reason, worker=None):
+        """Mark a claimed task blocked. If worker is given it must match claimed_by."""
+        self._finish(task_id, TaskState.BLOCKED, reason, worker)
 
     def resume(self):
         """After a crash, return every claimed task to pending. Returns their ids.
 
         Assumes a single machine where no live worker holds a claim at startup.
+        There is no lease or heartbeat: a second process calling this while
+        another is working would requeue, and so steal, that live work. Worker
+        id fencing stops the old worker finishing it but not the duplicate work.
         Completion is atomic, so a requeued task has written no record yet.
         """
         with self._tx():

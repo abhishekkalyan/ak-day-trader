@@ -117,6 +117,35 @@ class TestRecords(StoreTestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             self.store._conn.execute("DELETE FROM records WHERE id=?", (rid,))
 
+    def test_insert_or_replace_cannot_overwrite_a_record(self):
+        import sqlite3
+
+        a = self.store.create_task("scan", {})
+        self.store.claim_task("w")
+        rid = self.store.complete_task(a, "signal", {"x": 1})
+        old = self.store.get_record(rid)
+        cols = "(seq, id, schema_version, content_hash, created_at, task_id, kind, payload)"
+        for verb in ("INSERT OR REPLACE INTO", "REPLACE INTO"):
+            for seq, new_id in ((old["seq"], "other-id"), (None, rid), (old["seq"], rid)):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.store._conn.execute(
+                        verb + " records " + cols + " VALUES (?,?,1,'h','t',?,'signal','{}')",
+                        (seq, new_id, a))
+        self.assertEqual(self.store.get_record(rid), old)
+        self.assertEqual(len(self.store.records_for_task(a)), 1)
+
+    def test_plain_duplicate_id_is_rejected(self):
+        import sqlite3
+
+        a = self.store.create_task("scan", {})
+        self.store.claim_task("w")
+        rid = self.store.complete_task(a, "signal", {"x": 1})
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store._conn.execute(
+                "INSERT INTO records (id, schema_version, content_hash, created_at,"
+                " task_id, kind, payload) VALUES (?,1,'h','t',?,'signal','{}')", (rid, a))
+        self.assertEqual(len(self.store.records_for_task(a)), 1)
+
     def test_complete_writes_record_and_marks_done_together(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
@@ -131,6 +160,39 @@ class TestRecords(StoreTestCase):
         r2 = self.store.complete_task(a, "signal", {"x": 1})
         self.assertEqual(r1, r2)
         self.assertEqual(len(self.store.records_for_task(a)), 1)
+
+
+class TestWorkerFencing(StoreTestCase):
+    def _stale_setup(self):
+        a = self.store.create_task("scan", {})
+        self.store.claim_task("old")
+        self.store.resume()
+        self.store.claim_task("new")
+        return a
+
+    def test_stale_worker_cannot_complete_a_reclaimed_task(self):
+        a = self._stale_setup()
+        with self.assertRaises(ValueError):
+            self.store.complete_task(a, "signal", {"x": 1}, worker="old")
+        self.assertEqual(self.store.records_for_task(a), [])
+        self.assertEqual(self.store.get_task(a)["state"], TaskState.CLAIMED)
+        self.assertTrue(self.store.complete_task(a, "signal", {"x": 1}, worker="new"))
+
+    def test_stale_worker_cannot_fail_or_block_a_reclaimed_task(self):
+        a = self._stale_setup()
+        with self.assertRaises(ValueError):
+            self.store.fail_task(a, "boom", worker="old")
+        with self.assertRaises(ValueError):
+            self.store.block_task(a, "why", worker="old")
+        self.assertEqual(self.store.get_task(a)["state"], TaskState.CLAIMED)
+        self.store.fail_task(a, "boom", worker="new")
+        self.assertEqual(self.store.get_task(a)["state"], TaskState.FAILED)
+
+    def test_owner_retry_after_done_returns_the_same_record(self):
+        a = self.store.create_task("scan", {})
+        self.store.claim_task("w")
+        r1 = self.store.complete_task(a, "signal", {}, worker="w")
+        self.assertEqual(self.store.complete_task(a, "signal", {}, worker="w"), r1)
 
 
 class TestResume(StoreTestCase):

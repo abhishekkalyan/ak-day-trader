@@ -47,6 +47,12 @@ GLOSSARY.md            domain glossary
 
 Application code lives under `src/daytrader/`, with tests in `tests/`. Run the tests with `PYTHONPATH=src python3 -m unittest discover -s tests -t .` (standard library only).
 
+## Store guarantees and limits
+
+- **`resume()` assumes a single process.** It returns every claimed task to pending, with no lease or heartbeat. It is only safe when no live worker holds a claim at startup (for example, once after a crash). A second process calling it during normal operation would steal live work. Worker-id fencing stops the old worker from finishing a requeued task, but not from duplicating the work. A lease or heartbeat would be a separate slice.
+- **Task completion is fenced by worker id.** `complete_task`, `fail_task` and `block_task` take the claiming worker's id and refuse a different one, so a stale worker cannot finish a task that was resumed and claimed by another. The pipeline always passes it. The argument is optional for backwards compatibility.
+- **Records are append-only at the API level.** Triggers reject UPDATE, DELETE and any INSERT (including `INSERT OR REPLACE` and `REPLACE INTO`) that reuses an existing id or seq. This holds for callers of the store API. Someone with raw SQL access to the database file can still run `DROP TRIGGER`, and that is not prevented.
+
 ## Licence and disclaimer
 
 The code and docs are MIT licensed. See [LICENSE](LICENSE). Nothing in this repository is investment, legal or tax advice. Day trading is risky and most day traders lose money. Before any live trading, check the rules for your market and broker, and any rules from your employer that cover personal trading.
