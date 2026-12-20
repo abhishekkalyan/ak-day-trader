@@ -1,7 +1,7 @@
 """Strategy rules S1 to S8 as pure functions over bars (spec: Strategy specification).
 
 Everything here is deterministic and reads only the bars it is given, so a
-recorded day replays to the same answer. Bars must already be cut to what was
+stored day replays to the same answer. Bars must already be cut to what was
 complete at decision time: use `completed` first, so nothing from the future
 leaks in.
 
@@ -12,7 +12,7 @@ the human to confirm them.
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 
 from daytrader.levels import prior_day_high_low, swing_lows, volume_profile
@@ -67,13 +67,39 @@ def bin_size_for(price, params):
     return max(CENT, raw.quantize(CENT, rounding=ROUND_HALF_UP))
 
 
+def _day_complete_at(start):
+    """UTC instant when a daily bar is complete: the next New York midnight after
+    its local date. Not start + 24 hours, which is wrong on the 23 and 25 hour
+    days at the clock changes."""
+    local_date = start.astimezone(NEW_YORK).date()
+    next_midnight = datetime.combine(local_date + timedelta(days=1), time(0), tzinfo=NEW_YORK)
+    return next_midnight.astimezone(timezone.utc)
+
+
 def completed(bars, as_of, length):
     """Bars whose whole period ended at or before `as_of` (a tz-aware datetime).
 
-    Daily bars start at midnight New York time, so a day bar is complete only
-    from the next midnight: today's partial daily bar is never used.
+    Daily bars (length of a day or more) start at midnight New York time and
+    are complete only from the next New York midnight, so today's partial
+    daily bar is never used. Shorter bars end at start + length.
     """
+    if length >= timedelta(days=1):
+        return [b for b in bars if _day_complete_at(b.start) <= as_of]
     return [b for b in bars if b.start + length <= as_of]
+
+
+def overlaps_regular_hours(bars, length):
+    """Bars whose period overlaps the 09:30 to 16:00 New York session. A 1-hour
+    bar starting at 09:00 holds the open, so it stays; 08:00 and 16:00 go."""
+    out = []
+    for b in bars:
+        s = b.start.astimezone(NEW_YORK)
+        e = s + length
+        open_ = s.replace(hour=REGULAR_OPEN.hour, minute=REGULAR_OPEN.minute)
+        close = s.replace(hour=REGULAR_CLOSE.hour, minute=REGULAR_CLOSE.minute)
+        if s < close and e > open_:
+            out.append(b)
+    return out
 
 
 def regular_hours(bars):
@@ -97,7 +123,9 @@ def check_trend(daily, hourly, params):
     Daily close above the 50-day average, higher highs and higher lows (the
     last `hh_hl_window` daily bars against the window before it, PROPOSED),
     and a rising 1-hour chart (PROPOSED: last close above its 20-bar average,
-    and that average above its value 5 bars earlier).
+    and that average above its value 5 bars earlier). The caller passes 1-hour
+    bars already filtered to the regular session (`overlaps_regular_hours`),
+    so extended-hours bars never enter the average.
     """
     reasons = []
     out = {"ok": False, "reasons": reasons, "close": None, "sma50": None, "score": None}
@@ -198,7 +226,9 @@ def find_setup(today15, levels, as_of, params, min_reward_multiple):
     The signal candle is the latest completed 15-minute bar. PROPOSED choices:
     a level is touched when it lies within one bin of the candle's range; of
     the levels touched, the one nearest the candle low is used; the stop
-    buffer is one bin; S5's "cannot reclaim" is read as the signal candle
+    buffer is one bin; the target is the lowest resistance at least
+    `min_reward_multiple` x risk away, so a nearer resistance that gives less
+    than that reward is skipped, not used; S5's "cannot reclaim" is read as the signal candle
     closing below the value area low.
     """
     if not in_entry_window(as_of):
@@ -206,6 +236,13 @@ def find_setup(today15, levels, as_of, params, min_reward_multiple):
     if not today15:
         return None, ["no completed 15-minute bar today"]
     signal = today15[-1]
+    # S4 fires on the candle that just ended. An older candle is stale, even if
+    # it is still the latest one we have (a data gap, or a late run).
+    just_ended = as_of.replace(minute=as_of.minute // 15 * 15, second=0, microsecond=0)
+    if signal.start + timedelta(minutes=15) != just_ended:
+        return None, ["signal bar is stale: the latest 15-minute bar ended at %s, not %s"
+                      % ((signal.start + timedelta(minutes=15)).isoformat(),
+                         just_ended.isoformat())]
     bin_size = levels["bin_size"]
     val = levels["profile"].val
 

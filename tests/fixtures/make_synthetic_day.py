@@ -1,7 +1,8 @@
-"""Generates tests/fixtures/recorded_day.json: a made-up trading day, not real prices.
+"""Generates tests/fixtures/synthetic_day.json: a made-up trading day. These are NOT real prices
+and NOT recordings of a vendor feed.
 
-Run from the repo root: python3 tests/fixtures/make_recorded_day.py
-Three symbols on Monday 2026-12-21 (EST, UTC-5), decision time 10:30 New York:
+Run from the repo root: python3 tests/fixtures/make_synthetic_day.py
+Three symbols on Monday 2026-12-21 (New York time, EST in December), decision time 10:30 New York:
   UPTR  passes S1 and has a hammer on support at 10:15: a full setup.
   FLAT  passes S1 but its 10:15 candle touches no level: analysed, no setup.
   DOWN  fails S1 (downtrend).
@@ -11,10 +12,11 @@ look-ahead leak would show up as a changed answer.
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-OUT = os.path.join(os.path.dirname(__file__), "recorded_day.json")
+OUT = os.path.join(os.path.dirname(__file__), "synthetic_day.json")
 UTC = timezone.utc
-EST = timezone(timedelta(hours=-5))
+EST = ZoneInfo("America/New_York")  # real zone rules, so Oct dates use EDT
 
 
 def row(t, o, h, l, c, v):
@@ -39,17 +41,16 @@ def daily(trend):
 
 
 def hourly(trend):
+    """30 regular-hours 1-hour bars (09:00 to 15:00 starts) on weekdays only."""
     rows = []
     t = datetime(2026, 12, 15, 9, 0, tzinfo=EST)
     n = 0
     while len(rows) < 30:
-        if t.hour <= 15:
+        if t.weekday() < 5 and 9 <= t.hour <= 15:
             c = round(95 + 0.2 * n * (1 if trend == "up" else -1), 2)
             rows.append(row(t, c - 0.1, c + 0.3, c - 0.3, c, 100000))
             n += 1
         t += timedelta(hours=1)
-        if t.hour > 15:
-            t = (t + timedelta(days=1)).replace(hour=9)
     return rows
 
 
@@ -105,7 +106,7 @@ FLAT_TODAY = [
     (104.4, 104.8, 104.2, 104.6, 12000),
 ]
 
-DATA = {"feed": "sip", "bars": {
+DATA = {"_synthetic": True, "feed": "sip", "bars": {
     "UPTR": symbol("up", 100.0, UPTR_TODAY),
     "FLAT": symbol("up", 100.0, FLAT_TODAY),
     "DOWN": symbol("down", 100.0, UPTR_TODAY),

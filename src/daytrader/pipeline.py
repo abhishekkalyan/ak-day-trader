@@ -15,9 +15,19 @@ Agents propose, code enforces: the strategist writes the thesis text only. The
 numbers come from code, and `risk.evaluate` decides. This slice never imports
 the broker or the gate, so no order is placed (that is slice 6).
 
+Failure behaviour, stated plainly:
+- A task whose step raises is marked failed. Failed is terminal: the
+  idempotency key still exists, so the same task cannot be created again.
+- `run()` does not call `store.resume()`. After a crash the caller must call it
+  first, to return claimed tasks to pending.
+- A proposal whose size is zero under the limits marks its propose task
+  blocked (a human decision) and writes no record.
+- A rejected risk decision is a normal result, saved as a record.
+- Earnings are not checked yet; each analysis lists `skipped_checks: ["earnings"]`.
+
 Replay: bars come from an injectable source and the strategist from an
-injectable callable, and nothing else varies, so the same recorded bars and
-the same recorded strategist outputs give the same record payloads. Record ids
+injectable callable, and nothing else varies, so the same bars and the same
+stored strategist outputs give the same record payloads. Record ids
 and timestamps differ between runs; payloads carry them only under "refs".
 """
 import hashlib
@@ -31,7 +41,7 @@ from daytrader.risk import evaluate
 from daytrader.store import TaskState
 from daytrader.strategy import (
     StrategyParams, build_levels, check_trend, completed, find_setup, money, parse_as_of,
-    position_size, rank_candidates, regular_hours,
+    overlaps_regular_hours, position_size, rank_candidates, regular_hours,
 )
 
 # One place for the id this pipeline claims tasks with. Follow-up #26 fences
@@ -54,8 +64,13 @@ class Blocked(Exception):
 # Bar sources. Anything with `feed` and get_bars(symbol, timeframe, start, end)
 # works, including market_data.AlpacaBarsClient.
 
-class RecordedBars:
-    """Replays recorded Alpaca payloads: {"feed": "sip", "bars": {SYM: {tf: [rows]}}}."""
+class SyntheticBars:
+    """Serves bars from a file in Alpaca payload shape: {"feed": "sip", "bars": {SYM: {tf: [rows]}}}.
+
+    The only such file in this repo is made-up data (`_synthetic: true`). This
+    slice does not record real vendor bars, so replay is proven on synthetic
+    data only.
+    """
 
     def __init__(self, data):
         self.feed = data["feed"]
@@ -198,7 +213,8 @@ class Pipeline:
         for symbol in self.params.watchlist:
             try:
                 daily = self._bars(symbol, "1Day", as_of, 120, DAY)
-                hourly = self._bars(symbol, "1Hour", as_of, 20, HOUR)
+                hourly = overlaps_regular_hours(
+                    self._bars(symbol, "1Hour", as_of, 20, HOUR), HOUR)
             except MarketDataError as e:
                 rejected.append({"symbol": symbol, "reasons": ["data: %s" % e]})
                 continue
@@ -249,6 +265,7 @@ class Pipeline:
                 "prior_day_low": money(levels["prior_low"]),
                 "swing_lows": [money(s) for s in levels["swing_lows"]],
             },
+            "skipped_checks": ["earnings"],  # no catalyst data yet: an earnings day is not detected
             "setup": None if setup is None else {
                 k: (v if isinstance(v, (str, bool)) else money(v)) for k, v in setup.items()},
             "skip_reasons": skips,

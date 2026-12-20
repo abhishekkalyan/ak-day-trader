@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -12,7 +13,7 @@ from daytrader.config import default_config
 from daytrader.killswitch import KillSwitch
 from daytrader.market_data import Bar
 from daytrader.pipeline import (
-    PROPOSALS, RISK_DECISIONS, SIGNALS, ANALYSIS, WORKER_ID, Pipeline, RecordedBars,
+    PROPOSALS, RISK_DECISIONS, SIGNALS, ANALYSIS, WORKER_ID, Pipeline, SyntheticBars,
     ReplayStrategist, brief_hash, template_strategist,
 )
 from daytrader.risk import AccountState, RiskDecision, proposal_hash
@@ -22,10 +23,10 @@ from daytrader.strategy import (
     is_hammer, parse_as_of, position_size,
 )
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "recorded_day.json")
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "synthetic_day.json")
 AS_OF = "2026-12-21T15:30:00+00:00"  # 10:30 New York
 PARAMS = StrategyParams(watchlist=("UPTR", "FLAT", "DOWN"))
-EST = timezone(timedelta(hours=-5))
+NY = ZoneInfo("America/New_York")
 
 
 def load():
@@ -46,7 +47,7 @@ class Harness:
         test.addCleanup(self.store.close)
         self.kill = KillSwitch(os.path.join(self.dir.name, "kill"))
         self.state = state or AccountState(equity=10000)
-        self.pipe = Pipeline(self.store, RecordedBars(data or load()), strategist,
+        self.pipe = Pipeline(self.store, SyntheticBars(data or load()), strategist,
                              default_config(), self.kill, lambda: self.state, PARAMS)
 
     def run(self):
@@ -99,7 +100,7 @@ class TestStrategyRules(unittest.TestCase):
 
     def test_trend_filter_reasons(self):
         data = load()
-        src = RecordedBars(data)
+        src = SyntheticBars(data)
         daily = src.get_bars("DOWN", "1Day")
         hourly = src.get_bars("DOWN", "1Hour")
         r = check_trend(daily, hourly, PARAMS)
@@ -209,7 +210,7 @@ class TestThinPath(unittest.TestCase):
 
 
 class TestReplay(unittest.TestCase):
-    def test_replaying_a_recorded_day_reproduces_the_records(self):
+    def test_replay_from_stored_proposals_reproduces_the_records(self):
         calls = []
 
         def live(brief):
@@ -317,6 +318,117 @@ class TestRiskAndFailure(unittest.TestCase):
         h.run()
         rej = h.records(SIGNALS)[0]["payload"]["rejected"]
         self.assertTrue(rej[0]["reasons"][0].startswith("data:"))
+
+
+def snapshot(h):
+    return {k: sorted(json.dumps(strip_refs(r["payload"]), sort_keys=True) for r in h.records(k))
+            for k in (SIGNALS, ANALYSIS, PROPOSALS, RISK_DECISIONS)}
+
+
+def ny(y, m, d, hh=0, mm=0):
+    return datetime(y, m, d, hh, mm, tzinfo=NY)
+
+
+class TestDailyCompletionAcrossDst(unittest.TestCase):
+    """A daily bar starts at New York midnight and is complete from the next one."""
+
+    DAY = timedelta(days=1)
+
+    def day_bar(self, y, m, d):
+        return bar(1, 1, 1, 1, start=ny(y, m, d).astimezone(timezone.utc))
+
+    def kept(self, y, m, d, as_of):
+        return completed([self.day_bar(y, m, d)], as_of, self.DAY) != []
+
+    def test_normal_day(self):
+        self.assertFalse(self.kept(2026, 12, 18, ny(2026, 12, 18, 23, 59)))
+        self.assertTrue(self.kept(2026, 12, 18, ny(2026, 12, 19, 0, 0)))
+
+    def test_spring_forward_day_is_23_hours_long(self):
+        # 2026-03-08: 02:00 jumps to 03:00. Start + 24h would be 01:00 on the 9th (too late).
+        self.assertFalse(self.kept(2026, 3, 8, ny(2026, 3, 8, 23, 59)))
+        self.assertTrue(self.kept(2026, 3, 8, ny(2026, 3, 9, 0, 0)))
+
+    def test_fall_back_day_is_25_hours_long(self):
+        # 2026-11-01: 02:00 falls back to 01:00. Start + 24h would be 23:00 on the 1st (too early).
+        self.assertFalse(self.kept(2026, 11, 1, ny(2026, 11, 1, 23, 30)))
+        self.assertFalse(self.kept(2026, 11, 1, ny(2026, 11, 1, 23, 59)))
+        self.assertTrue(self.kept(2026, 11, 1, ny(2026, 11, 2, 0, 0)))
+
+
+class TestLookAhead(unittest.TestCase):
+    def base(self):
+        h = Harness(self)
+        h.run()
+        return snapshot(h)
+
+    def changed(self, edit):
+        data = load()
+        edit(data["bars"]["UPTR"])
+        h = Harness(self, data)
+        h.run()
+        return snapshot(h)
+
+    def test_partial_daily_bar_for_today_is_ignored(self):
+        def edit(u):
+            u["1Day"].append({"t": "2026-12-21T05:00:00Z", "o": 100, "h": 9999, "l": 1,
+                              "c": 5000, "v": 1, "n": 1, "vw": 1})
+        self.assertEqual(self.changed(edit), self.base())
+
+    def test_incomplete_hourly_bars_are_ignored(self):
+        def edit(u):  # the 10:00 bar ends at 11:00; the 11:00 and 12:00 bars are future
+            for t in ("2026-12-21T15:00:00Z", "2026-12-21T16:00:00Z", "2026-12-21T17:00:00Z"):
+                u["1Hour"] = [r for r in u["1Hour"] if r["t"] != t]
+                u["1Hour"].append({"t": t, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, "n": 1, "vw": 1})
+        self.assertEqual(self.changed(edit), self.base())
+
+    def test_future_five_minute_bars_are_ignored(self):
+        def edit(u):
+            for t in ("2026-12-21T15:30:00Z", "2026-12-21T15:35:00Z", "2026-12-21T19:55:00Z"):
+                u["5Min"].append({"t": t, "o": 1, "h": 9999, "l": 1, "c": 5000,
+                                  "v": 10 ** 9, "n": 1, "vw": 1})
+        self.assertEqual(self.changed(edit), self.base())
+
+    def test_extended_hours_hourly_bars_do_not_move_the_trend_filter(self):
+        def edit(u):  # pre-market and after-hours bars on recent weekdays with wild closes
+            for t in ("2026-12-18T13:00:00Z", "2026-12-18T21:00:00Z", "2026-12-18T22:00:00Z",
+                      "2026-12-21T12:00:00Z"):
+                u["1Hour"].append({"t": t, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, "n": 1, "vw": 1})
+        self.assertEqual(self.changed(edit), self.base())
+
+
+class TestStaleSignal(unittest.TestCase):
+    def test_a_hammer_from_90_minutes_ago_is_not_a_signal(self):
+        data = load()
+        u = data["bars"]["UPTR"]
+        u["15Min"] = [r for r in u["15Min"] if r["t"] < "2026-12-21T15:30:00Z"]  # keep to 10:15
+        h = Harness(self, data)
+        h.pipe.enqueue_day("2026-12-21T17:00:00+00:00")  # 12:00 New York, inside the window
+        h.pipe.run()
+        self.assertEqual(h.records(PROPOSALS), [])
+        up = [r for r in h.records(ANALYSIS) if r["payload"]["symbol"] == "UPTR"][0]["payload"]
+        self.assertIsNone(up["setup"])
+        self.assertIn("signal bar is stale", up["skip_reasons"][0])
+
+    def test_the_bar_that_just_ended_is_current_even_mid_next_bar(self):
+        h = Harness(self)  # as_of 10:30 exactly: the 10:15 bar just ended
+        h.run()
+        self.assertEqual(len(h.records(PROPOSALS)), 1)
+        h2 = Harness(self)
+        h2.pipe.enqueue_day("2026-12-21T15:37:00+00:00")  # 10:37, bar 10:30 not complete yet
+        h2.pipe.run()
+        self.assertEqual(len(h2.records(PROPOSALS)), 1)
+
+
+class TestSkippedChecks(unittest.TestCase):
+    def test_analysis_says_earnings_was_not_checked(self):
+        h = Harness(self)
+        h.run()
+        for r in h.records(ANALYSIS):
+            self.assertEqual(r["payload"]["skipped_checks"], ["earnings"])
+
+    def test_synthetic_marker_is_in_the_fixture(self):
+        self.assertIs(load()["_synthetic"], True)
 
 
 class TestBoundaries(unittest.TestCase):
