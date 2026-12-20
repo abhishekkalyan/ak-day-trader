@@ -1,0 +1,17 @@
+# Paths that an engineer agent running through the mesh must not change without the human's approval.
+# One pattern per line. A trailing slash means a whole directory; * matches any characters, including slashes.
+# Add the risk limits and strategy config here once they exist.
+
+# Specs and decisions belong to the human.
+docs/requirements.md
+docs/adr/
+docs/agents/
+
+# Instructions for agents.
+CLAUDE.md
+AGENTS.md
+
+# The gate and its tests. Slice 4 creates them, so these patterns are in place before the files are.
+src/gate*
+src/*/gate*
+tests/*test_gate*
