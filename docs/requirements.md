@@ -73,7 +73,7 @@ Scope:
 | Holding time | 1 to 4 hours, flat before the close |
 | Entry style | Pullback in an uptrend |
 | Risk per trade | 1% of the account |
-| Paper account | 10,000 GBP |
+| Paper account | 10,000 USD on an Alpaca paper account (see [ADR 0002](adr/0002-alpaca-paper-broker.md)) |
 | Trading window | Entries 14:45 to 17:30 UK time, flat by 20:45. (The deferred UK window was entries 08:15 to 12:00, flat by 16:15.) |
 
 Rules, each of which must be testable:
@@ -162,7 +162,7 @@ Agent-level controls:
 
 ## Data and broker requirements
 
-The data and broker choices depend on the market, which is still open. Whatever is chosen must meet these needs.
+The data and broker choices must meet these needs.
 
 - Intraday bars at one-minute or five-minute resolution, with a clear statement of delay and gaps.
 - News and filings, each with a publication timestamp, so analysis never uses information from the future.
@@ -171,19 +171,14 @@ The data and broker choices depend on the market, which is still open. Whatever 
 - A fallback order for data vendors, with failures recorded in the store.
 - Free or low-cost sources for the first version. Free data can lag, so results must be checked against the broker before they are trusted.
 
-Decision (2026-11-29): the paper broker is the Trading 212 practice account, reached through the demo environment of the Trading 212 Public API. From Trading 212's API documentation, read on 2026-11-29:
-
-- Endpoint groups are Accounts, Instruments, Orders, Positions and Historical events. The documentation does not list a market data or candle endpoint.
-- The API is in beta and works only with Invest and Stocks ISA accounts.
-- Rate limits apply per account, not per key, and there is a limit of 50 pending orders per ticker.
-- Orders are placed in the primary account currency.
+Decision (2026-12-20): the paper broker is Alpaca paper trading, with Alpaca market data, recorded in [ADR 0002](adr/0002-alpaca-paper-broker.md). It supersedes the 2026-11-29 decision to use the Trading 212 practice account, which was made when UK shares were in scope. Trading 212 remains a possible later adapter behind the broker interface.
 
 Consequences:
 
-- Trading 212 supplies orders, positions and the paper account, but not price bars. A separate market data source with intraday bars and volume is needed; see the market data decision below.
-- Prices from the data source must be reconciled against Trading 212 before an order is proposed, since the two feeds can differ.
-- The long-only strategy fits an Invest account, which does not need short selling.
-- Whether the practice account fills orders realistically must be checked, and slippage is still modelled.
+- One vendor supplies both bars and orders, so there is no price reconciliation step between a broker feed and a data feed.
+- The paper account is in USD, so there is no currency conversion for sizing or P&L.
+- Alpaca paper fills do not model slippage, price improvement or regulatory fees, so the evaluation still models them.
+- The broker tool accepts only the paper base URL, so live trading cannot be reached by a configuration mistake.
 
 Decision (2026-11-29): US shares come first, with Alpaca market data supplying intraday bars. UK shares follow once a UK data source is chosen, since Alpaca covers "US Stocks & ETFs" only and lists global stocks as not included. The UK candidates and their evidence are in [market-data-source.md](research/market-data-source.md). From Alpaca's documentation, read on 2026-11-29:
 
@@ -196,7 +191,6 @@ Consequences:
 
 - The previous session's volume profile (S2) must be built from full-market SIP volume. IEX carries only part of US volume, so an IEX-only profile would put the point of control in the wrong place.
 - Live triggers (S3, S4) can use IEX in real time or SIP 15 minutes late. Which one is used, and its delay, is recorded with each signal.
-- Trading 212 stays the paper broker for US shares, and prices are still reconciled against it before an order is proposed.
 
 ## Paper-trading evaluation and success criteria
 
@@ -277,7 +271,7 @@ Suggested slice order, to be confirmed in the spec:
 ## Open questions and decisions needed
 
 - [x] Which market first: large, liquid US shares only (decided 2026-12-20, narrowed from US and UK on 2026-11-29 because UK data feeds are hard to use).
-- [x] Which paper broker: the Trading 212 practice account (decided 2026-11-29).
+- [x] Which paper broker: Alpaca paper trading (decided 2026-12-20, see [ADR 0002](adr/0002-alpaca-paper-broker.md); the 2026-11-29 choice of the Trading 212 practice account is superseded).
 - [x] Which market data feed supplies intraday bars with volume for US shares: Alpaca market data (decided 2026-11-29).
 - [ ] Deferred: which market data feed supplies intraday bars with volume for UK shares (eToro to test first, then IBKR or FMP, see [market-data-source.md](research/market-data-source.md)). Not needed for version 1.
 - [x] Confirm the free Alpaca plan returns SIP bars older than 15 minutes, so the volume profile uses full-market volume. Confirmed 2026-12-20 with `scripts/probe-alpaca-bars.py`: for AAPL on 2026-12-18 the SIP 1, 5 and 15 minute bars summed to 99.8% of the SIP daily volume, while IEX carried only about 3% of regular-hours volume, so use the SIP feed. Still untested: how fresh the newest SIP bar is during market hours (the market was closed when probed).
@@ -285,7 +279,8 @@ Suggested slice order, to be confirmed in the spec:
 - [x] Confirm the proposed numeric values in the strategy specification (1% risk, 2 times reward, 3 trades a day) and set pass or fail thresholds for the paper run (decided 2026-12-20, see the evaluation section).
 - [x] How does the human approve an order: a terminal prompt for version 1 (decided 2026-12-20).
 - [x] Run cadence and how market hours and pre-market preparation are handled: one pre-market prep job, then a 5-minute loop inside the window, implemented in New York time (decided 2026-12-20).
-- [ ] Currency handling: the paper account is in GBP but US shares trade in USD. Check how the Trading 212 practice account converts, and how position sizing (S7) and P&L treat the exchange rate.
+- [ ] Confirm the keys the system will run on can read SIP history, since the Alpaca docs say a paper-only account is entitled to IEX data only.
+- [ ] Check Alpaca's API reference for trading rate limits, reading positions and fills back, and how to express S8 (half exit, then stop to entry) with bracket orders.
 - [ ] Whether TradingAgents is added later as an optional pre-market analyst.
 
 ## Reference projects reviewed
