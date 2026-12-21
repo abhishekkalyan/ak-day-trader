@@ -216,9 +216,11 @@ def support_levels(levels):
 
 
 def resistance_levels(levels):
-    # High-volume bins are a third S8 resistance in the spec; left out of this slice.
+    """S8 targets. Version 1 reads "a high-volume level" as the previous session's
+    point of control, at its bin centre; no other volume peak counts."""
     p = levels["profile"]
-    return [("value_area_high", p.vah), ("prior_day_high", levels["prior_high"])]
+    return [("value_area_high", p.vah), ("prior_day_high", levels["prior_high"]),
+            ("point_of_control", p.poc)]
 
 
 def in_entry_window(as_of):
