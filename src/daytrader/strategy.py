@@ -70,7 +70,13 @@ def bin_size_for(price, params):
 def _day_complete_at(start):
     """UTC instant when a daily bar is complete: the next New York midnight after
     its local date. Not start + 24 hours, which is wrong on the 23 and 25 hour
-    days at the clock changes."""
+    days at the clock changes.
+
+    Assumes daily bars are stamped at New York midnight, as Alpaca does. A vendor
+    that stamps daily bars at 00:00Z would have its bar read as the previous New
+    York date and be treated as complete about 19 hours early (look-ahead). A
+    guard is needed when a real vendor adapter lands.
+    """
     local_date = start.astimezone(NEW_YORK).date()
     next_midnight = datetime.combine(local_date + timedelta(days=1), time(0), tzinfo=NEW_YORK)
     return next_midnight.astimezone(timezone.utc)
