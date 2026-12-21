@@ -105,8 +105,10 @@ class PaperClient:
         return self._get("/v2/orders?status=%s&nested=true" % status)
 
     def get_order_by_client_id(self, client_order_id):
+        # nested=true asks for an OCO's legs. UNCONFIRMED that this endpoint
+        # honours it; without legs the gate does not treat an exit as protective.
         status, data = self._request(
-            "GET", "/v2/orders:by_client_order_id?client_order_id=%s" % urllib.parse.quote(str(client_order_id), safe=""))
+            "GET", "/v2/orders:by_client_order_id?client_order_id=%s&nested=true" % urllib.parse.quote(str(client_order_id), safe=""))
         if status == 404:
             return None
         if status != 200:
