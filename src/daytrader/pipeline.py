@@ -44,8 +44,8 @@ from daytrader.strategy import (
     overlaps_regular_hours, position_size, rank_candidates, regular_hours,
 )
 
-# One place for the id this pipeline claims tasks with. Follow-up #26 fences
-# complete_task, fail_task and block_task by worker id: pass it from here only.
+# One place for the id this pipeline claims tasks with. It is also passed to
+# complete_task, fail_task and block_task, which fence by worker id (#26).
 WORKER_ID = "pipeline"
 
 SCAN, TECHNICAL, PROPOSE, RISK = "scan", "technical", "propose", "risk"
@@ -133,19 +133,19 @@ class Pipeline:
         self.params = params or StrategyParams()
         self.worker_id = worker_id
 
-    # store calls, each in one place so worker-id fencing (#26) is a small change
+    # store calls, each in one place, all passing the worker id for fencing (#26)
 
     def _claim(self):
         return self.store.claim_task(self.worker_id)
 
     def _complete(self, task, kind, payload):
-        return self.store.complete_task(task["id"], kind, payload)
+        return self.store.complete_task(task["id"], kind, payload, worker=self.worker_id)
 
     def _fail(self, task, error):
-        self.store.fail_task(task["id"], error)
+        self.store.fail_task(task["id"], error, worker=self.worker_id)
 
     def _block(self, task, reason):
-        self.store.block_task(task["id"], reason)
+        self.store.block_task(task["id"], reason, worker=self.worker_id)
 
     # driver
 
