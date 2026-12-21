@@ -433,6 +433,14 @@ class Gate:
             exits, closes = self._sells(proposal)
         left = bought - _sold(exits + closes)
         live = [c for c in closes if c.get("status") not in _TERMINAL]
+        if live and left > sum(_remaining(c) for c in live if c.get("status") in _WORKING):
+            # A close too small to finish, beside an exit that covers: keep the exit.
+            alive = [e for e in exits if not _known_dead(e)]
+            if len(alive) == 1 and _covers(alive[0], left):
+                self._cancel_open(live)
+                exits, closes = self._sells(proposal)
+                left = bought - _sold(exits + closes)
+                live = [c for c in closes if c.get("status") not in _TERMINAL]
         if left > 0 and not live:
             alive = [e for e in exits if not _known_dead(e)]
             if len(alive) == 1 and _covers(alive[0], left):
@@ -450,6 +458,9 @@ class Gate:
                     raise PositionUnprotected(
                         "the working close is smaller than the shares left, or a close "
                         "is in an unknown state: exit left in place")
+                if requested and len(closes) >= _CLOSE_ATTEMPTS:
+                    raise PositionUnprotected(
+                        "emergency closes used up: exit left in place, nothing sold")
                 if any(_unrecognised(e) for e in doomed):
                     raise PositionUnprotected(
                         "exit status not recognised: left in place, nothing sold")

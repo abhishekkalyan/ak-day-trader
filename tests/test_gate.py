@@ -8,7 +8,7 @@ from daytrader.broker import (BrokerError, OrderRefused, PAPER_BASE_URL,
                               PaperClient)
 from daytrader.config import default_config
 from daytrader.gate import (Gate, GateRefused, PositionUnprotected, build_order,
-                            client_order_id)
+                            client_order_id, exit_order_id)
 from daytrader.killswitch import KillSwitch
 import copy
 from decimal import Decimal
@@ -1117,10 +1117,58 @@ class NothingToFollow(ProtectCase):
             with self.subTest(kill_switch=engaged):
                 self.setUp()
                 self.close_then_late_exit(qty="4")
+                self.leg["qty"] = "9"  # the exit does not cover either
                 if engaged:
                     self.ks.engage("test")
                 self.assert_exit_untouched("smaller")
                 self.ks.clear()
+
+    def test_covering_exit_outlives_a_close_that_does_not_cover(self):
+        for engaged in (False, True):
+            with self.subTest(kill_switch=engaged):
+                self.setUp()
+                close = self.close_then_late_exit(qty="4")
+                if engaged:
+                    self.ks.engage("test")
+                self.assertEqual(self.protect()["action"], "protected")
+                self.assertEqual(close["status"], "canceled")
+                self.assertNotIn(self.exit_order()["id"], self.deletes())
+                self.ks.clear()
+
+    def test_smaller_close_that_will_not_cancel_is_reported_and_the_exit_stays(self):
+        self.close_then_late_exit(qty="4")
+        self.fake.cancel_refused = True
+        self.assert_exit_untouched("smaller")
+
+    def test_emergency_close_with_closes_used_up_keeps_the_partial_stop(self):
+        self.exit_order()["status"] = self.leg["status"] = "canceled"
+        for _ in range(3):
+            self.protect()
+            list(self.fake.orders.values())[-1]["status"] = "rejected"
+        self.assertEqual(self.protect()["action"], "exit_placed")
+        newest = list(self.fake.orders.values())[-1]
+        newest["legs"][0]["qty"] = "9"
+        before = len(self.deletes())
+        with self.assertRaisesRegex(PositionUnprotected, "used up"):
+            self.gate.emergency_close(self.p, self.d)
+        self.assertEqual(len(self.deletes()), before)
+        self.assertEqual(newest["legs"][0]["status"], "held")
+
+    def test_close_that_filled_everything_cancels_a_working_exit(self):
+        close = self.close_then_late_exit()
+        close.update(status="filled", filled_qty="10")
+        self.fake.positions["AAPL"] = 0
+        self.assertEqual(self.protect()["action"], "closed")
+        self.assertEqual(self.exit_order()["status"], "canceled")
+
+    def test_exit_lookup_is_capped(self):
+        self.exit_order()["status"] = self.leg["status"] = "canceled"
+        for n in range(2, 21):
+            self.fake.orders[exit_order_id(self.p, n)] = dict(self.exit_order())
+        posts = len(self.fake.posts())
+        with self.assertRaisesRegex(PositionUnprotected, "too many exit orders"):
+            self.protect()
+        self.assertEqual(len(self.fake.posts()), posts)
 
     def test_covering_close_still_removes_the_exit_under_the_kill_switch(self):
         self.close_then_late_exit()
