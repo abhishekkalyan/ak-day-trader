@@ -66,26 +66,26 @@ class TestTasks(StoreTestCase):
     def test_fail_and_block(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        self.store.fail_task(a, "boom")
+        self.store.fail_task(a, "boom", worker="w")
         t = self.store.get_task(a)
         self.assertEqual(t["state"], TaskState.FAILED)
         self.assertEqual(t["error"], "boom")
         b = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        self.store.block_task(b, "needs human")
+        self.store.block_task(b, "needs human", worker="w")
         self.assertEqual(self.store.get_task(b)["state"], TaskState.BLOCKED)
 
     def test_only_claimed_tasks_can_complete(self):
         a = self.store.create_task("scan", {})
         with self.assertRaises(ValueError):
-            self.store.complete_task(a, "signal", {"x": 1})
+            self.store.complete_task(a, "signal", {"x": 1}, worker="w")
 
 
 class TestRecords(StoreTestCase):
     def test_common_fields(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        rid = self.store.complete_task(a, "signal", {"symbol": "AAPL"})
+        rid = self.store.complete_task(a, "signal", {"symbol": "AAPL"}, worker="w")
         rec = self.store.get_record(rid)
         self.assertEqual(rec["schema_version"], 1)
         self.assertEqual(rec["task_id"], a)
@@ -99,8 +99,8 @@ class TestRecords(StoreTestCase):
         b = self.store.create_task("scan", {})
         self.store.claim_task("w")
         self.store.claim_task("w")
-        r1 = self.store.complete_task(a, "signal", {"a": 1, "b": 2})
-        r2 = self.store.complete_task(b, "signal", {"b": 2, "a": 1})
+        r1 = self.store.complete_task(a, "signal", {"a": 1, "b": 2}, worker="w")
+        r2 = self.store.complete_task(b, "signal", {"b": 2, "a": 1}, worker="w")
         self.assertEqual(
             self.store.get_record(r1)["content_hash"],
             self.store.get_record(r2)["content_hash"],
@@ -109,7 +109,7 @@ class TestRecords(StoreTestCase):
     def test_records_are_append_only(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        rid = self.store.complete_task(a, "signal", {"x": 1})
+        rid = self.store.complete_task(a, "signal", {"x": 1}, worker="w")
         import sqlite3
 
         with self.assertRaises(sqlite3.DatabaseError):
@@ -122,7 +122,7 @@ class TestRecords(StoreTestCase):
 
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        rid = self.store.complete_task(a, "signal", {"x": 1})
+        rid = self.store.complete_task(a, "signal", {"x": 1}, worker="w")
         old = self.store.get_record(rid)
         cols = "(seq, id, schema_version, content_hash, created_at, task_id, kind, payload)"
         for verb in ("INSERT OR REPLACE INTO", "REPLACE INTO"):
@@ -139,7 +139,7 @@ class TestRecords(StoreTestCase):
 
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        rid = self.store.complete_task(a, "signal", {"x": 1})
+        rid = self.store.complete_task(a, "signal", {"x": 1}, worker="w")
         with self.assertRaises(sqlite3.DatabaseError):
             self.store._conn.execute(
                 "INSERT INTO records (id, schema_version, content_hash, created_at,"
@@ -149,15 +149,15 @@ class TestRecords(StoreTestCase):
     def test_complete_writes_record_and_marks_done_together(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        self.store.complete_task(a, "signal", {"x": 1})
+        self.store.complete_task(a, "signal", {"x": 1}, worker="w")
         self.assertEqual(self.store.get_task(a)["state"], TaskState.DONE)
         self.assertEqual(len(self.store.records_for_task(a)), 1)
 
     def test_completing_twice_does_not_duplicate(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        r1 = self.store.complete_task(a, "signal", {"x": 1})
-        r2 = self.store.complete_task(a, "signal", {"x": 1})
+        r1 = self.store.complete_task(a, "signal", {"x": 1}, worker="w")
+        r2 = self.store.complete_task(a, "signal", {"x": 1}, worker="w")
         self.assertEqual(r1, r2)
         self.assertEqual(len(self.store.records_for_task(a)), 1)
 
@@ -188,6 +188,17 @@ class TestWorkerFencing(StoreTestCase):
         self.store.fail_task(a, "boom", worker="new")
         self.assertEqual(self.store.get_task(a)["state"], TaskState.FAILED)
 
+    def test_worker_is_required(self):
+        a = self.store.create_task("scan", {})
+        self.store.claim_task("w")
+        with self.assertRaises(TypeError):
+            self.store.complete_task(a, "signal", {})
+        with self.assertRaises(TypeError):
+            self.store.fail_task(a, "boom")
+        with self.assertRaises(TypeError):
+            self.store.block_task(a, "why")
+        self.assertEqual(self.store.get_task(a)["state"], TaskState.CLAIMED)
+
     def test_owner_retry_after_done_returns_the_same_record(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
@@ -208,7 +219,7 @@ class TestResume(StoreTestCase):
     def test_resume_leaves_finished_tasks_alone(self):
         a = self.store.create_task("scan", {})
         self.store.claim_task("w")
-        self.store.complete_task(a, "signal", {})
+        self.store.complete_task(a, "signal", {}, worker="w")
         self.assertEqual(self.store.resume(), [])
         self.assertEqual(self.store.get_task(a)["state"], TaskState.DONE)
 
@@ -238,7 +249,7 @@ class TestResume(StoreTestCase):
             t = store.claim_task("worker-2")
             if t is None:
                 break
-            store.complete_task(t["id"], "signal", {"done": True})
+            store.complete_task(t["id"], "signal", {"done": True}, worker="worker-2")
         self.assertEqual(store.get_task(a)["state"], TaskState.DONE)
         self.assertEqual(len(store.list_tasks()), 1)
         self.assertEqual(len(store.records_for_task(a)), 1)

@@ -382,11 +382,15 @@ class TestLookAhead(unittest.TestCase):
                 u["1Hour"].append({"t": t, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, "n": 1, "vw": 1})
         self.assertEqual(self.changed(edit), self.base())
 
-    def test_future_five_minute_bars_are_ignored(self):
-        def edit(u):
-            for t in ("2026-12-21T15:30:00Z", "2026-12-21T15:35:00Z", "2026-12-21T19:55:00Z"):
-                u["5Min"].append({"t": t, "o": 1, "h": 9999, "l": 1, "c": 5000,
-                                  "v": 10 ** 9, "n": 1, "vw": 1})
+    # There is no 5-minute look-ahead test on purpose: previous_session_bars keeps only
+    # bars dated before today, so a future 5-minute bar cannot reach the profile whether
+    # or not completed() cuts it. The 15-minute path below is where the guard matters.
+    def test_future_fifteen_minute_bars_are_ignored(self):
+        def edit(u):  # as_of is 10:30 New York: the 10:30 bar has only just begun
+            for t in ("2026-12-21T15:30:00Z", "2026-12-21T15:45:00Z", "2026-12-21T19:45:00Z"):
+                u["15Min"] = [r for r in u["15Min"] if r["t"] != t]
+                u["15Min"].append({"t": t, "o": 1, "h": 9999, "l": 1, "c": 5000,
+                                   "v": 10 ** 9, "n": 1, "vw": 1})
         self.assertEqual(self.changed(edit), self.base())
 
     def test_extended_hours_hourly_bars_do_not_move_the_trend_filter(self):

@@ -9,10 +9,9 @@ Guarantees and their limits:
   DELETE and any INSERT (including INSERT OR REPLACE and REPLACE INTO) whose id
   or seq already exists. A caller with raw SQL access to the database file can
   still run DROP TRIGGER, and that is not prevented.
-- complete_task, fail_task and block_task take an optional worker id. When
-  given, it must match the task's claimed_by, so a stale worker cannot finish a
-  task that resume() requeued and another worker claimed. Real callers must
-  pass it.
+- complete_task, fail_task and block_task require the worker id. It
+  must match the task's claimed_by, so a stale worker cannot finish a task that
+  resume() requeued and another worker claimed. Omitting it is a TypeError.
 - resume() is only safe when no live worker holds a claim (see its docstring).
 """
 import hashlib
@@ -156,10 +155,10 @@ class Store:
             )
             return self.get_task(row["id"])
 
-    def complete_task(self, task_id, record_kind, payload, worker=None):
+    def complete_task(self, task_id, record_kind, payload, worker):
         """Write the result record and mark the task done in one transaction.
 
-        If worker is given it must equal the task's claimed_by, otherwise
+        The worker is required and must equal the task's claimed_by, otherwise
         ValueError is raised and nothing is written (stale-worker fence).
 
         Completing an already-done task returns its existing record, so a
@@ -169,7 +168,7 @@ class Store:
             task = self.get_task(task_id)
             if task is None:
                 raise ValueError("unknown task %s" % task_id)
-            if worker is not None and task["claimed_by"] != worker:
+            if task["claimed_by"] != worker:
                 raise ValueError("task %s is claimed by %r, not %r"
                                  % (task_id, task["claimed_by"], worker))
             if task["state"] == TaskState.DONE:
@@ -193,23 +192,20 @@ class Store:
             return rid
 
     def _finish(self, task_id, state, error, worker):
-        sql = "UPDATE tasks SET state=?, error=?, updated_at=? WHERE id=? AND state='claimed'"
-        args = [state, error, _now(), task_id]
-        if worker is not None:
-            sql += " AND claimed_by=?"
-            args.append(worker)
+        sql = ("UPDATE tasks SET state=?, error=?, updated_at=? WHERE id=? AND state='claimed'"
+               " AND claimed_by=?")
+        args = [state, error, _now(), task_id, worker]
         with self._tx():
             cur = self._conn.execute(sql, args)
             if cur.rowcount != 1:
-                raise ValueError("task %s is not claimed%s" % (
-                    task_id, "" if worker is None else " by %r" % worker))
+                raise ValueError("task %s is not claimed by %r" % (task_id, worker))
 
-    def fail_task(self, task_id, error, worker=None):
-        """Mark a claimed task failed. If worker is given it must match claimed_by."""
+    def fail_task(self, task_id, error, worker):
+        """Mark a claimed task failed. The worker is required and must match claimed_by."""
         self._finish(task_id, TaskState.FAILED, error, worker)
 
-    def block_task(self, task_id, reason, worker=None):
-        """Mark a claimed task blocked. If worker is given it must match claimed_by."""
+    def block_task(self, task_id, reason, worker):
+        """Mark a claimed task blocked. The worker is required and must match claimed_by."""
         self._finish(task_id, TaskState.BLOCKED, reason, worker)
 
     def resume(self):
