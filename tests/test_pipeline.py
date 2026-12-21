@@ -11,6 +11,7 @@ from decimal import Decimal as D
 from daytrader import pipeline as pipeline_module
 from daytrader.config import default_config
 from daytrader.killswitch import KillSwitch
+from daytrader.levels import VolumeProfile
 from daytrader.market_data import Bar
 from daytrader.pipeline import (
     PROPOSALS, RISK_DECISIONS, SIGNALS, ANALYSIS, WORKER_ID, Pipeline, SyntheticBars,
@@ -20,7 +21,7 @@ from daytrader.risk import AccountState, RiskDecision, proposal_hash
 from daytrader.store import Store, TaskState
 from daytrader.strategy import (
     StrategyParams, bin_size_for, check_trend, completed, find_setup, is_bullish_engulfing,
-    is_hammer, parse_as_of, position_size,
+    is_hammer, parse_as_of, position_size, resistance_levels,
 )
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "synthetic_day.json")
@@ -115,6 +116,45 @@ class TestStrategyRules(unittest.TestCase):
         setup, why = find_setup([bar(1, 1, 1, 1)], {}, late, PARAMS, 2)
         self.assertIsNone(setup)
         self.assertIn("entry window", why[0])
+
+
+def hand_levels(poc, vah, prior_high):
+    """Hand-made S2 levels: the value area low (98.6) is the support the hammer touches."""
+    profile = VolumeProfile("X", datetime(2026, 12, 18).date(), "sip", D("0.10"), D("0.70"),
+                            D(poc), D("98.6"), D(vah), 1000)
+    return {"profile": profile, "prior_high": D(prior_high), "prior_low": D("90"),
+            "swing_lows": [], "bin_size": D("0.10")}
+
+
+class TestPointOfControlResistance(unittest.TestCase):
+    """S8's high-volume level is the previous session's point of control.
+
+    The hammer below gives entry 99.61 and stop 98.50, so 2R away is 101.83.
+    """
+
+    def target(self, poc, vah="103", prior_high="104"):
+        setup, why = find_setup([bar(99.5, 99.6, 98.6, 99.55)], hand_levels(poc, vah, prior_high),
+                                parse_as_of(AS_OF), PARAMS, 2)
+        self.assertEqual(why, [])
+        return setup["target_name"], setup["target"]
+
+    def test_the_candidates_are_vah_prior_day_high_and_poc_only(self):
+        self.assertEqual(sorted(resistance_levels(hand_levels("102.05", "103", "104"))), [
+            ("point_of_control", D("102.05")), ("prior_day_high", D("104")),
+            ("value_area_high", D("103"))])
+
+    def test_the_point_of_control_is_the_target_when_nearest(self):
+        self.assertEqual(self.target("102.05"), ("point_of_control", D("102.05")))
+
+    def test_a_point_of_control_exactly_2r_away_counts(self):
+        self.assertEqual(self.target("101.83"), ("point_of_control", D("101.83")))
+
+    def test_a_point_of_control_under_2r_away_is_skipped(self):
+        self.assertEqual(self.target("101.82"), ("value_area_high", D("103.00")))
+
+    def test_a_nearer_prior_day_high_still_wins(self):
+        self.assertEqual(self.target("103.05", vah="104", prior_high="102.5"),
+                         ("prior_day_high", D("102.50")))
 
 
 class TestThinPath(unittest.TestCase):
