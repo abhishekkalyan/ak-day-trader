@@ -31,8 +31,10 @@ submitted. Order ids are derived from the proposal hash.
 
 A second sell is sent only when every earlier one, legs included, is known to
 be over. Otherwise the gate cancels it, reads it again and raises if it still
-is not. It does not cancel an exit it could not replace (kill switch engaged,
-or no legs in the reply); it raises and leaves it. protect() and emergency_close() sell only what the broker says this
+is not. Unless a working close covers the shares left, it does not cancel an
+exit it could not replace or cannot read (kill switch engaged, no legs in the
+reply, an unrecognised status, or a smaller or unreadable close); it raises and
+leaves it. protect() and emergency_close() sell only what the broker says this
 proposal's entry bought, never more than the position held and not reserved by
 another sell. They need the same approved decision, proposal hash and config
 hash as the entry. They do NOT re-run the entry limits (trades, losses, daily
@@ -167,6 +169,11 @@ def _remaining(order):
 
 def _open_parts(order):
     return [p for p in _parts(order) if p.get("status") not in _TERMINAL]
+
+
+def _unrecognised(order):
+    """A status, on the order or a leg, that we cannot read. It may be healthy."""
+    return any(p.get("status") not in _WORKING | _TERMINAL for p in _parts(order))
 
 
 def _known_dead(exit_):
@@ -420,9 +427,13 @@ class Gate:
     def _cover(self, proposal, bought, requested):
         """Get `bought` shares covered or sold, with at most one live sell."""
         exits, closes = self._sells(proposal)
+        unknown = [c for c in closes if c.get("status") not in _WORKING | _TERMINAL]
+        if unknown:  # first, so the exit is judged on what the closes really are
+            self._cancel_open(unknown)
+            exits, closes = self._sells(proposal)
         left = bought - _sold(exits + closes)
-        closing = any(c.get("status") not in _TERMINAL for c in closes)
-        if left > 0 and not closing:
+        live = [c for c in closes if c.get("status") not in _TERMINAL]
+        if left > 0 and not live:
             alive = [e for e in exits if not _known_dead(e)]
             if len(alive) == 1 and _covers(alive[0], left):
                 return _outcome("protected", alive[0])
@@ -432,14 +443,20 @@ class Gate:
             doomed = [o for o in exits + closes if _open_parts(o)]
         else:
             doomed = [e for e in exits if not _known_dead(e)]
-            if not closing:
-                # Never remove what may be the only stop when nothing can follow:
-                # under the kill switch, or with no legs to prove it is over.
-                if doomed and self._killswitch.is_engaged():
+            covered = sum(_remaining(c) for c in live if c.get("status") in _WORKING) >= left
+            if doomed and not covered:
+                # This may be the only stop. Never remove it unless a sell can follow.
+                if live:
+                    raise PositionUnprotected(
+                        "the working close is smaller than the shares left, or a close "
+                        "is in an unknown state: exit left in place")
+                if any(_unrecognised(e) for e in doomed):
+                    raise PositionUnprotected(
+                        "exit status not recognised: left in place, nothing sold")
+                if self._killswitch.is_engaged():
                     raise PositionUnprotected(
                         "kill switch engaged and the exit does not cover: nothing changed")
-                doomed = [e for e in doomed if e.get("legs")]
-            doomed += [c for c in closes if c.get("status") not in _WORKING | _TERMINAL]
+                doomed = [e for e in doomed if e.get("legs")]  # no legs, no proof
         if doomed:
             self._cancel_open(doomed)
             exits, closes = self._sells(proposal)
@@ -483,7 +500,8 @@ class Gate:
         if found is not None:
             if _covers(found, qty):
                 return _outcome(action, found)
-            if not found.get("legs") or self._killswitch.is_engaged():
+            if (not found.get("legs") or _unrecognised(found)
+                    or self._killswitch.is_engaged()):
                 raise PositionUnprotected(
                     "cannot confirm the exit has a stop: left in place, nothing sold")
             self._cancel_open([found])

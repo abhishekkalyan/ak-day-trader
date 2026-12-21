@@ -44,8 +44,14 @@ class FakeBroker:
         self.post_hook = None      # body -> None, (status, data) or raises
         self.cancel_status = "canceled"  # order status after a cancel
         self.cancel_refused = False      # DELETE answers 422, nothing changes
+        self.delete_hook = None          # order_id -> None: a race with a cancel
 
     def __call__(self, method, url, headers, body):
+        # copies, as over the wire: a caller only sees a change by reading again
+        status, data = self.handle(method, url, headers, body)
+        return status, copy.deepcopy(data)
+
+    def handle(self, method, url, headers, body):
         self.calls.append((method, url, body))
         path = url[len(PAPER_BASE_URL):]
         if method == "POST" and path == "/v2/orders":
@@ -59,6 +65,8 @@ class FakeBroker:
             return 200, self.store(body)
         if method == "DELETE" and path.startswith("/v2/orders/"):
             order_id = path.rsplit("/", 1)[1]
+            if self.delete_hook is not None:
+                self.delete_hook(order_id)
             for order in self.orders.values():
                 parts = [order] + order.get("legs", [])
                 for part in parts:
@@ -825,6 +833,76 @@ class OcoFailures(ProtectCase):
         self.assertEqual([c for c in self.fake.calls if c[0] == "DELETE"], [])
         self.assertEqual([o["type"] for o in self.sells()], ["limit"])
 
+    def oco_lands_without_a_stop(self, during=None, **parent):
+        def hook(body):
+            if body.get("order_class") == "oco":
+                order = self.fake.store(body)
+                order["legs"][0]["status"] = "rejected"
+                order.update(parent)
+                if during:
+                    during(order)
+                return 200, order
+        self.fake.post_hook = hook
+
+    def deletes(self):
+        return [c for c in self.fake.calls if c[0] == "DELETE"]
+
+    def test_new_exit_that_will_not_cancel_is_never_sold_beside(self):
+        for refused, cancel_status in ((True, "canceled"), (False, "pending_cancel")):
+            with self.subTest(refused=refused):
+                self.oco_lands_without_a_stop()
+                self.fake.cancel_refused, self.fake.cancel_status = refused, cancel_status
+                with self.assertRaisesRegex(PositionUnprotected, "may still be live"):
+                    self.protect()
+                self.assertEqual([o["type"] for o in self.sells()], ["limit"])
+                self.setUp()
+
+    def test_kill_switch_engaged_during_the_exit_post_cancels_nothing(self):
+        self.oco_lands_without_a_stop(during=lambda order: self.ks.engage("mid-post"))
+        with self.assertRaisesRegex(PositionUnprotected, "left in place"):
+            self.protect()
+        self.assertEqual(self.deletes(), [])
+
+    def test_stop_leg_fills_on_the_new_exit_are_not_sold_again(self):
+        def during(order):
+            self.fake.positions["AAPL"] = 6
+
+        def race(order_id):
+            next(o for o in self.fake.orders.values()
+                 if o.get("order_class") == "oco")["legs"][0]["filled_qty"] = "4"
+        self.oco_lands_without_a_stop(during=during)
+        self.fake.delete_hook = race
+        self.assertEqual(self.protect()["action"], "close_pending_not_flat")
+        self.assertEqual(self.sells()[-1]["qty"], "6")
+
+    def test_new_exit_in_an_unrecognised_status_is_left_in_place(self):
+        def hook(body):
+            if body.get("order_class") == "oco":
+                order = self.fake.store(body)
+                order["status"] = "done_for_day"
+                return 200, order
+        self.fake.post_hook = hook
+        with self.assertRaises(PositionUnprotected):
+            self.protect()
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual([o["type"] for o in self.sells()], ["limit"])
+
+    def test_request_timeout_status_is_ambiguous(self):
+        self.fail_posts("oco", reply=(408, None))
+        with self.assertRaisesRegex(PositionUnprotected, "may not have arrived|may or may not"):
+            self.protect()
+        self.assertEqual([o["type"] for o in self.sells()], ["limit"])
+
+    def test_no_fourth_close_is_ever_sent(self):
+        self.fail_posts("oco")
+        for _ in range(3):
+            self.protect()
+            list(self.fake.orders.values())[-1]["status"] = "rejected"
+        self.fake.post_hook = None
+        with self.assertRaisesRegex(PositionUnprotected, "failed 3 times"):
+            self.gate.emergency_close(self.p, self.d)
+        self.assertEqual([o["type"] for o in self.sells()].count("market"), 3)
+
     def test_after_three_failed_closes_an_exit_is_tried_again(self):
         self.fail_posts("oco")
         for _ in range(3):
@@ -850,6 +928,16 @@ class OcoFailures(ProtectCase):
 
 
 class EntrySettling(ProtectCase):
+    def test_fill_during_the_entry_cancel_is_covered(self):
+        self.fake.fill(self.entry_id, 4, status="partially_filled")
+
+        def race(order_id):
+            self.fake.delete_hook = None
+            self.fake.fill(self.entry_id, 7, status="partially_filled")
+        self.fake.delete_hook = race
+        self.assertEqual(self.protect()["action"], "exit_placed")
+        self.assertEqual([o["qty"] for o in self.sells()], ["7"])
+
     def test_close_with_entry_still_open_and_unfilled_is_reported(self):
         self.fake.cancel_refused = True
         with self.assertRaisesRegex(PositionUnprotected, "still open"):
@@ -972,6 +1060,110 @@ class Concurrency(ProtectCase):
     def test_lookup_asks_for_nested_legs(self):
         self.client.get_order_by_client_id("abc")
         self.assertIn("nested=true", self.fake.calls[-1][1])
+
+
+class NothingToFollow(ProtectCase):
+    """The only stop stays when no sell could take its place."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.fill(self.entry_id, 10)
+        self.protect()
+        self.leg = self.exit_order()["legs"][0]
+
+    def deletes(self):
+        return [c[1].rsplit("/", 1)[1] for c in self.fake.calls if c[0] == "DELETE"]
+
+    def close_then_late_exit(self, **close):
+        """A close goes out, then the exit turns out to be live after all."""
+        self.exit_order()["status"] = self.leg["status"] = "canceled"
+        self.protect()
+        self.exit_order()["status"] = "new"
+        self.leg["status"] = "held"
+        order = next(o for o in self.fake.orders.values() if o["type"] == "market")
+        order.update(close)
+        return order
+
+    def assert_exit_untouched(self, reason):
+        with self.assertRaisesRegex(PositionUnprotected, reason):
+            self.protect()
+        self.assertNotIn(self.exit_order()["id"], self.deletes())
+        self.assertEqual(self.leg["status"], "held")
+
+    def test_unrecognised_status_on_a_healthy_exit_is_left_in_place(self):
+        for part in (self.exit_order(), self.leg):
+            with self.subTest(leg=part is self.leg):
+                before, part["status"] = part["status"], "done_for_day"
+                for call in (self.gate.protect, self.gate.emergency_close):
+                    with self.assertRaisesRegex(PositionUnprotected, "not recognised"):
+                        call(self.p, self.d)
+                self.assertEqual(self.deletes(), [])
+                self.assertEqual(len(self.sells()), 1)
+                part["status"] = before
+
+    def test_stopped_close_with_the_kill_switch_keeps_the_stop(self):
+        self.close_then_late_exit(status="stopped")
+        self.fake.cancel_refused = True
+        self.ks.engage("test")
+        self.assert_exit_untouched("unknown state")
+
+    def test_stopped_close_that_will_not_cancel_keeps_the_stop(self):
+        self.close_then_late_exit(status="stopped")
+        self.fake.cancel_refused = True
+        self.assert_exit_untouched("unknown state")
+
+    def test_close_smaller_than_the_shares_keeps_the_stop(self):
+        for engaged in (False, True):
+            with self.subTest(kill_switch=engaged):
+                self.setUp()
+                self.close_then_late_exit(qty="4")
+                if engaged:
+                    self.ks.engage("test")
+                self.assert_exit_untouched("smaller")
+                self.ks.clear()
+
+    def test_covering_close_still_removes_the_exit_under_the_kill_switch(self):
+        self.close_then_late_exit()
+        self.ks.engage("test")
+        self.assertEqual(self.protect()["action"], "close_pending_not_flat")
+        self.assertEqual(self.exit_order()["status"], "canceled")
+
+    def test_two_live_exits_are_never_called_protected(self):
+        second = dict(self.exit_order(), client_order_id=self.exit_order()["client_order_id"][:-1] + "2")
+        second = self.fake.store({k: v for k, v in second.items() if k != "legs"})
+        self.assertEqual(self.protect()["action"], "close_pending_not_flat")
+        self.assertEqual(second["status"], "canceled")
+        self.assertEqual(self.exit_order()["status"], "canceled")
+
+    def test_close_in_an_unknown_status_is_cancelled_and_sent_again(self):
+        self.exit_order()["status"] = self.leg["status"] = "canceled"
+        self.protect()
+        first = next(o for o in self.fake.orders.values() if o["type"] == "market")
+        first["status"] = "done_for_day"
+        self.assertEqual(self.protect()["action"], "close_pending_not_flat")
+        self.assertIn(first["id"], self.deletes())
+        self.assertEqual([o["type"] for o in self.sells()], ["limit", "market", "market"])
+
+    def test_all_sold_with_a_sell_still_open_is_reported(self):
+        self.exit_order()["status"] = self.leg["status"] = "canceled"
+        self.protect()
+        next(o for o in self.fake.orders.values()
+             if o["type"] == "market").update(status="filled", filled_qty="10")
+        self.fake.positions["AAPL"] = 0
+        self.leg["status"] = "held"
+        self.fake.cancel_refused = True
+        with self.assertRaisesRegex(PositionUnprotected, "still open"):
+            self.protect()
+
+    def test_fill_on_the_exit_during_its_cancel_is_not_sold_again(self):
+        self.leg["status"] = "rejected"
+
+        def race(order_id):
+            self.exit_order()["filled_qty"] = "3"
+            self.fake.positions["AAPL"] = 7
+        self.fake.delete_hook = race
+        self.assertEqual(self.protect()["action"], "close_pending_not_flat")
+        self.assertEqual(self.sells()[-1]["qty"], "7")
 
 
 class CancelEntry(ProtectCase):
