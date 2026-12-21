@@ -6,7 +6,8 @@ from dataclasses import replace
 from daytrader.broker import (BrokerError, OrderRefused, PAPER_BASE_URL,
                               PaperClient)
 from daytrader.config import default_config
-from daytrader.gate import Gate, GateRefused, build_order
+from daytrader.gate import (Gate, GateRefused, PositionUnprotected, build_order,
+                            client_order_id)
 from daytrader.killswitch import KillSwitch
 import copy
 from decimal import Decimal
@@ -26,28 +27,45 @@ STATE = AccountState(equity=10000.0)
 
 
 class FakeBroker:
-    """Fake Alpaca paper transport. Rejects a repeated client_order_id."""
+    """Fake Alpaca paper transport. Rejects a repeated client_order_id.
+
+    Every Alpaca behaviour it imitates (order statuses, OCO legs, cancel
+    replies, positions) is made up from the docs and UNCONFIRMED on paper.
+    """
 
     def __init__(self):
         self.calls = []
         self.orders = {}
+        self.positions = {}
+        self.post_hook = None      # body -> None, (status, data) or raises
+        self.cancel_status = "canceled"  # entry status after a cancel
 
     def __call__(self, method, url, headers, body):
         self.calls.append((method, url, body))
         path = url[len(PAPER_BASE_URL):]
         if method == "POST" and path == "/v2/orders":
             cid = body["client_order_id"]
+            if self.post_hook is not None:
+                reply = self.post_hook(body)
+                if reply is not None:
+                    return reply
             if cid in self.orders:
                 return 422, {"message": "client_order_id must be unique"}
-            self.orders[cid] = dict(body, id="o%d" % (len(self.orders) + 1))
-            return 200, self.orders[cid]
+            return 200, self.store(body)
+        if method == "DELETE" and path.startswith("/v2/orders/"):
+            order_id = path.rsplit("/", 1)[1]
+            for order in self.orders.values():
+                if order["id"] == order_id:
+                    order["status"] = self.cancel_status
+                    return 204, None
+            return 422, None
         if path.startswith("/v2/orders:by_client_order_id"):
             cid = path.split("=", 1)[1]
             return (200, self.orders[cid]) if cid in self.orders else (404, None)
         if path.startswith("/v2/orders"):
             return 200, list(self.orders.values())
         if path == "/v2/positions":
-            return 200, []
+            return 200, [{"symbol": s, "qty": str(q)} for s, q in self.positions.items() if q]
         if path.startswith("/v2/account/activities/FILL"):
             return 200, []
         if path == "/v2/account":
@@ -56,6 +74,20 @@ class FakeBroker:
 
     def posts(self):
         return [c for c in self.calls if c[0] == "POST"]
+
+    def store(self, body):
+        order = dict(body, id="o%d" % (len(self.orders) + 1), status="new", filled_qty="0")
+        if body.get("order_class") == "oco":
+            order["legs"] = [{"status": "held", "filled_qty": "0"}]
+        self.orders[body["client_order_id"]] = order
+        return order
+
+    def fill(self, cid, qty, status="filled"):
+        """Fill a buy entry: qty shares in total, now held."""
+        order = self.orders[cid]
+        self.positions[order["symbol"]] = (self.positions.get(order["symbol"], 0)
+                                           + qty - int(order["filled_qty"]))
+        order.update(filled_qty=str(qty), status=status)
 
 
 class GateCase(unittest.TestCase):
@@ -75,15 +107,23 @@ class GateCase(unittest.TestCase):
 
 
 class HappyPath(GateCase):
-    def test_approved_order_is_placed_as_bracket_with_stop(self):
+    def test_approved_order_is_placed_as_a_buy_stop_limit(self):
         p = proposal()
         out = self.gate.submit(p, self.approved(p))
         self.assertEqual(len(self.fake.posts()), 1)
-        order = self.fake.posts()[0][2]
-        self.assertEqual(order["order_class"], "bracket")
-        self.assertEqual(order["stop_loss"], {"stop_price": "99"})
-        self.assertEqual(order["side"], "buy")
+        self.assertEqual(self.fake.posts()[0][2], {
+            "symbol": "AAPL", "qty": "10", "side": "buy", "type": "stop_limit",
+            "stop_price": "100", "limit_price": "100", "time_in_force": "day",
+            "client_order_id": client_order_id(p)})
         self.assertEqual(out["id"], "o1")
+
+    def test_two_approved_proposals_get_two_ids_and_two_orders(self):
+        a, b = proposal(), proposal(symbol="MSFT")
+        self.gate.submit(a, self.approved(a))
+        self.gate.submit(b, self.approved(b))
+        self.assertNotEqual(client_order_id(a), client_order_id(b))
+        self.assertEqual(len(self.fake.posts()), 2)
+        self.assertEqual(len(self.fake.orders), 2)
 
     def test_same_key_twice_creates_one_order(self):
         p = proposal()
@@ -314,6 +354,283 @@ class NoAlternativePath(GateCase):
                     text = f.read()
                 self.assertNotIn("PaperClient", text, name)
                 self.assertNotIn("place_order", text, name)
+                self.assertNotIn("cancel_order", text, name)
+
+
+class ProtectCase(GateCase):
+    """An approved entry for 10 AAPL is resting at the broker."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = proposal()
+        self.d = self.approved(self.p)
+        self.gate.submit(self.p, self.d)
+        self.entry_id = client_order_id(self.p)
+
+    def protect(self):
+        return self.gate.protect(self.p, self.d)
+
+    def sells(self):
+        return [c[2] for c in self.fake.posts() if c[2]["side"] == "sell"]
+
+    def fail_posts(self, *kinds, reply=(403, None)):
+        def hook(body):
+            if body.get("order_class", body["type"]) in kinds:
+                return reply
+        self.fake.post_hook = hook
+
+    def exit_order(self):
+        return next(o for o in self.fake.orders.values() if o.get("order_class") == "oco")
+
+
+class ProtectiveExit(ProtectCase):
+    def test_no_fill_places_nothing_and_leaves_the_entry_resting(self):
+        self.assertEqual(self.protect()["action"], "no_fill")
+        self.assertEqual(self.sells(), [])
+        self.assertEqual(self.fake.orders[self.entry_id]["status"], "new")
+
+    def test_never_submitted_proposal_has_no_entry(self):
+        other = proposal(symbol="MSFT")
+        out = self.gate.protect(other, self.approved(other))
+        self.assertEqual(out["action"], "no_entry")
+        self.assertEqual(self.sells(), [])
+
+    def test_fill_places_one_oco_with_the_approved_stop_and_target(self):
+        self.fake.fill(self.entry_id, 10)
+        self.assertEqual(self.protect()["action"], "exit_placed")
+        [order] = self.sells()
+        cid = order.pop("client_order_id")
+        self.assertNotEqual(cid, self.entry_id)
+        self.assertEqual(order, {
+            "symbol": "AAPL", "qty": "10", "side": "sell", "type": "limit",
+            "time_in_force": "gtc", "order_class": "oco",
+            "take_profit": {"limit_price": "102"}, "stop_loss": {"stop_price": "99"}})
+
+    def test_repeat_places_no_second_exit(self):
+        self.fake.fill(self.entry_id, 10)
+        self.protect()
+        self.assertEqual(self.protect()["action"], "protected")
+        self.assertEqual(len(self.sells()), 1)
+
+    def test_partial_fill_cancels_the_rest_then_covers_the_filled_shares(self):
+        self.fake.fill(self.entry_id, 4, status="partially_filled")
+        self.assertEqual(self.protect()["action"], "exit_placed")
+        self.assertEqual(self.fake.orders[self.entry_id]["status"], "canceled")
+        self.assertEqual(self.sells()[0]["qty"], "4")
+
+    def test_entry_still_open_after_cancel_is_reported_unprotected(self):
+        self.fake.cancel_status = "pending_cancel"
+        self.fake.fill(self.entry_id, 4, status="partially_filled")
+        with self.assertRaises(PositionUnprotected):
+            self.protect()
+        self.assertEqual(self.sells(), [])
+
+    def test_exit_already_filled_is_closed(self):
+        self.fake.fill(self.entry_id, 10)
+        self.protect()
+        # the stop leg fires, so the take-profit parent is cancelled
+        self.exit_order().update(status="canceled",
+                                 legs=[{"status": "filled", "filled_qty": "10"}])
+        self.fake.positions["AAPL"] = 0
+        self.assertEqual(self.protect()["action"], "closed")
+        self.assertEqual(self.gate.emergency_close(self.p, self.d)["action"], "closed")
+        self.assertEqual(len(self.sells()), 1)
+
+    def test_exit_needs_the_approved_decision(self):
+        self.fake.fill(self.entry_id, 10)
+        bad = (None, replace(self.d, approved=False), replace(self.d, approved="yes"),
+               replace(self.d, config_hash="0" * 64), replace(self.d, proposal_hash="0" * 64))
+        for d in bad:
+            for call in (self.gate.protect, self.gate.emergency_close):
+                with self.assertRaises(GateRefused):
+                    call(self.p, d)
+        self.assertEqual(self.sells(), [])
+
+    def test_edited_stop_cannot_be_used_for_the_exit(self):
+        self.fake.fill(self.entry_id, 10)
+        with self.assertRaises(GateRefused):
+            self.gate.protect(dict(self.p, stop=1.0), self.d)
+        self.assertEqual(self.sells(), [])
+
+    def test_entry_limits_do_not_block_the_exit(self):
+        self.fake.fill(self.entry_id, 10)
+        self.state = replace(STATE, trades_today=CFG.max_trades_per_day,
+                             losses_today=CFG.max_losses_per_day,
+                             open_exposure=5000.0, realized_pnl_today=-500.0)
+        self.assertEqual(self.protect()["action"], "exit_placed")
+
+    def test_fill_above_the_approved_size_is_reported(self):
+        self.fake.fill(self.entry_id, 11)
+        with self.assertRaises(PositionUnprotected):
+            self.protect()
+
+
+class EmergencyClose(ProtectCase):
+    def test_rejected_exit_closes_at_market(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco")
+        self.assertEqual(self.protect()["action"], "emergency_close_sent")
+        close = self.sells()[-1]
+        close.pop("client_order_id")
+        self.assertEqual(close, {"symbol": "AAPL", "qty": "10", "side": "sell",
+                                 "type": "market", "time_in_force": "day"})
+
+    def test_duplicate_or_422_exit_reply_with_no_order_closes(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco", reply=(422, None))
+        self.assertEqual(self.protect()["action"], "emergency_close_sent")
+
+    def test_exit_that_times_out_but_landed_is_not_closed(self):
+        self.fake.fill(self.entry_id, 10)
+
+        def hook(body):
+            if body.get("order_class") == "oco":
+                self.fake.store(body)
+                raise TimeoutError("late reply")
+        self.fake.post_hook = hook
+        self.assertEqual(self.protect()["action"], "protected")
+        self.assertEqual([o["type"] for o in self.sells()], ["limit"])
+
+    def test_dead_exit_closes_at_market(self):
+        self.fake.fill(self.entry_id, 10)
+        self.protect()
+        self.exit_order().update(status="rejected", legs=[])
+        self.assertEqual(self.protect()["action"], "emergency_close_sent")
+        self.assertEqual(self.sells()[-1]["type"], "market")
+
+    def test_live_exit_parent_with_a_dead_stop_leg_is_not_protected(self):
+        self.fake.fill(self.entry_id, 10)
+        self.protect()
+        self.exit_order()["legs"] = [{"status": "rejected", "filled_qty": "0"}]
+        self.assertEqual(self.protect()["action"], "emergency_close_sent")
+
+    def test_emergency_close_refuses_while_an_exit_is_live(self):
+        self.fake.fill(self.entry_id, 10)
+        self.protect()
+        with self.assertRaises(GateRefused):
+            self.gate.emergency_close(self.p, self.d)
+        self.assertEqual(len(self.sells()), 1)
+
+    def test_repeat_sends_one_close(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco")
+        self.protect()
+        self.fake.post_hook = None
+        self.assertEqual(self.protect()["action"], "emergency_close_sent")
+        self.assertEqual([o["type"] for o in self.sells()], ["limit", "market"])
+
+    def test_dead_close_is_retried_for_what_is_still_held(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco")
+        self.protect()
+        first = next(o for o in self.fake.orders.values() if o["type"] == "market")
+        first.update(status="canceled", filled_qty="6")
+        self.fake.positions["AAPL"] = 4
+        self.protect()
+        self.assertEqual(self.sells()[-1]["qty"], "4")
+        self.assertNotEqual(self.sells()[-1]["client_order_id"], first["client_order_id"])
+
+    def test_close_never_sells_more_than_is_held(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fake.positions["AAPL"] = 3
+        self.gate.emergency_close(self.p, self.d)
+        self.assertEqual(self.sells()[0]["qty"], "3")
+
+    def test_close_with_no_position_shown_is_reported_not_sold(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fake.positions["AAPL"] = 0
+        with self.assertRaises(PositionUnprotected):
+            self.gate.emergency_close(self.p, self.d)
+        self.assertEqual(self.sells(), [])
+
+    def test_both_orders_failing_is_reported_unprotected(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco", "market")
+        with self.assertRaises(PositionUnprotected):
+            self.protect()
+
+    def test_broker_outage_is_reported_unprotected(self):
+        self.fake.fill(self.entry_id, 10)
+
+        def down(cid):
+            raise OSError("down")
+        self.client.get_order_by_client_id = down
+        for call in (self.gate.protect, self.gate.emergency_close):
+            with self.assertRaises(PositionUnprotected):
+                call(self.p, self.d)
+
+    def test_kill_switch_blocks_exit_and_close_and_says_so(self):
+        self.fake.fill(self.entry_id, 10)
+        self.ks.engage("test")
+        for call in (self.gate.protect, self.gate.emergency_close):
+            with self.assertRaises(PositionUnprotected) as cm:
+                call(self.p, self.d)
+            self.assertIn("kill switch", str(cm.exception))
+        self.assertEqual(self.sells(), [])
+
+    def test_kill_switch_engaged_just_before_the_exit_post(self):
+        self.fake.fill(self.entry_id, 10)
+        real = self.client.get_order_by_client_id
+
+        def lookup(cid):
+            out = real(cid)
+            if cid != self.entry_id:
+                self.ks.engage("late")
+            return out
+        self.client.get_order_by_client_id = lookup
+        with self.assertRaises(PositionUnprotected):
+            self.protect()
+        self.assertEqual(self.sells(), [])
+
+
+    def closes(self):
+        return [o for o in self.fake.orders.values() if o["type"] == "market"]
+
+    def test_filled_close_reports_closed(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco")
+        self.protect()
+        self.closes()[0].update(status="filled", filled_qty="10")
+        self.fake.positions["AAPL"] = 0
+        self.assertEqual(self.protect()["action"], "closed")
+
+    def test_close_attempts_are_bounded_and_then_reported(self):
+        self.fake.fill(self.entry_id, 10)
+        self.fail_posts("oco")
+        for _ in range(3):
+            self.protect()
+            self.closes()[-1]["status"] = "rejected"
+        with self.assertRaises(PositionUnprotected):
+            self.protect()
+        self.assertEqual(len(self.closes()), 3)
+
+    def test_close_goes_out_for_filled_shares_while_the_cancel_is_pending(self):
+        self.fake.cancel_status = "pending_cancel"
+        self.fake.fill(self.entry_id, 4, status="partially_filled")
+        self.gate.emergency_close(self.p, self.d)
+        self.assertEqual(self.sells()[0]["qty"], "4")
+
+    def test_close_on_an_unfilled_entry_cancels_it_and_sells_nothing(self):
+        self.assertEqual(self.gate.emergency_close(self.p, self.d)["action"], "no_fill")
+        self.assertEqual(self.fake.orders[self.entry_id]["status"], "canceled")
+        self.assertEqual(self.sells(), [])
+
+
+class CancelEntry(ProtectCase):
+    def test_cancels_only_the_resting_entry_even_with_the_kill_switch_on(self):
+        self.ks.engage("test")
+        self.assertTrue(self.gate.cancel_entry(self.p))
+        self.assertEqual(self.fake.orders[self.entry_id]["status"], "canceled")
+        self.assertFalse(self.gate.cancel_entry(self.p))
+        self.assertFalse(self.gate.cancel_entry(proposal(symbol="MSFT")))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "DELETE"]), 1)
+
+    def test_client_cancels_only_for_the_gate(self):
+        unbound = PaperClient(transport=self.fake, credentials=lambda: {})
+        for client, key in ((unbound, None), (self.client, "guess"), (self.client, "")):
+            with self.assertRaises(OrderRefused):
+                client.cancel_order("o1", key)
+        self.assertEqual([c for c in self.fake.calls if c[0] == "DELETE"], [])
 
 
 class PaperOnly(unittest.TestCase):

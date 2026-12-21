@@ -5,10 +5,10 @@ raises at construction and again on every request. Keys come from the
 environment (APCA_API_KEY_ID, APCA_API_SECRET_KEY) and are read at request
 time by the default credentials function. They are never logged or stored.
 
-Reads (orders, positions, fills) are public. Placing an order is not: the
-client only places an order for the one gate that bound it, by presenting the
-key the gate generated (see gate.py). A client no gate has bound refuses
-every order, and a client can be bound once.
+Reads (orders, positions, fills) are public. Placing or cancelling an order is
+not: the client only does either for the one gate that bound it, by presenting
+the key the gate generated (see gate.py). A client no gate has bound refuses
+both, and a client can be bound once.
 """
 import hmac
 import json
@@ -119,12 +119,26 @@ class PaperClient:
     def list_fills(self):
         return self._get("/v2/account/activities/FILL")
 
-    # order placement, gate only
+    # order placement and cancel, gate only
 
-    def place_order(self, order, key):
+    def _require_gate(self, key):
         if self._order_key is None or not isinstance(key, str) \
                 or not hmac.compare_digest(self._order_key, key):
             raise OrderRefused("orders are accepted only through the gate")
+
+    def cancel_order(self, order_id, key):
+        """True if accepted (204), False if no longer cancelable (422)."""
+        self._require_gate(key)
+        status, _ = self._request(
+            "DELETE", "/v2/orders/%s" % urllib.parse.quote(str(order_id), safe=""))
+        if status == 204:
+            return True
+        if status == 422:
+            return False
+        raise BrokerError("cancel failed with status %s" % status, status)
+
+    def place_order(self, order, key):
+        self._require_gate(key)
         status, data = self._request("POST", "/v2/orders", order)
         if status in (200, 201):
             return data
